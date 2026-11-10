@@ -227,6 +227,41 @@ class Database:
         ).fetchone()
         return self._row_to_tender(row) if row else None
 
+    def known_external_ids(
+        self,
+        source: str,
+        external_ids: Iterable[str],
+    ) -> set[str]:
+        """Return the subset of ids that already exist in the DB."""
+        ids = [str(external_id) for external_id in external_ids if external_id]
+        if not ids:
+            return set()
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"SELECT external_id FROM tenders "
+            f"WHERE source = ? AND external_id IN ({placeholders})",
+            (source, *ids),
+        ).fetchall()
+        return {row["external_id"] for row in rows}
+
+    def analyzed_external_ids(
+        self,
+        source: str,
+        external_ids: Iterable[str],
+    ) -> set[str]:
+        """Return ids among the given ones that already have an analysis."""
+        ids = [str(external_id) for external_id in external_ids if external_id]
+        if not ids:
+            return set()
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"SELECT external_id FROM tenders "
+            f"WHERE source = ? AND external_id IN ({placeholders}) "
+            f"AND analyzed_at IS NOT NULL",
+            (source, *ids),
+        ).fetchall()
+        return {row["external_id"] for row in rows}
+
     def _row_to_tender(self, row: sqlite3.Row) -> Tender:
         return Tender(
             source=row["source"],

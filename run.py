@@ -12,7 +12,7 @@ from tender_bot.db import Database
 from tender_bot.health import HealthMonitor, format_status
 from tender_bot.lock import SingleInstanceLock
 from tender_bot.logging_setup import setup_logging
-from tender_bot.service import RunStats, TenderBotService
+from tender_bot.service import RunStats, TenderBotService, funnel_lines
 from tender_bot.telegram import TelegramError, TelegramNotifier
 
 log = logging.getLogger(__name__)
@@ -45,15 +45,8 @@ def _print_stats(stats: RunStats) -> None:
     print()
     print("=" * 64)
     print(f"Готово за {stats.duration_sec / 60:.1f} мин")
-    print(
-        f"Собрано: {stats.collected} · к анализу: {stats.candidates} · "
-        f"проанализировано: {stats.analyzed}"
-    )
-    print(
-        f"Пропущено предфильтром: {stats.skipped} · ошибок ИИ: {stats.failed} · "
-        f"подходящих: {stats.results}"
-    )
-    print(f"Отправлено в Telegram: {stats.telegram_sent}")
+    for line in funnel_lines(stats):
+        print(f"- {line}")
     if stats.report_paths is not None:
         print(f"Отчёт: {stats.report_paths.html}")
         print(f"Последний отчёт: {stats.report_paths.latest_html}")

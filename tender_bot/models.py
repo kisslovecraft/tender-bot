@@ -86,3 +86,4 @@ class Analysis:
 class TenderResult:
     tender: Tender
     analysis: Analysis
+    is_new: bool = False

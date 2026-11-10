@@ -184,3 +184,79 @@ def test_build_reports_normalizes_legacy_document_urls(config):
         "https://goszakupki.by/single-source/get-file/9?c=detail&f=0"
     )
     assert document["url"] == document["info_url"] + "&download=1"
+
+
+def make_stats(**overrides) -> dict:
+    values = {
+        "date_from": "07.11.2026",
+        "date_to": "09.11.2026",
+        "collected": 100,
+        "known": 80,
+        "new_count": 20,
+        "candidates": 15,
+        "analyzed": 12,
+        "analyzed_first": 10,
+        "reanalyzed": 1,
+        "rechecks": 1,
+        "skipped": 5,
+        "skipped_status": 1,
+        "skipped_expired": 2,
+        "skipped_negative": 2,
+        "skipped_other": 0,
+        "failed": 0,
+        "results": 3,
+        "telegram_sent": 1,
+        "duration_sec": 65.0,
+        "model": "qwen2.5:7b",
+        "errors": [],
+        "skipped_items": [
+            {"title": "Канцелярия", "reason": "исключено предфильтром: канцелярия"},
+            {"title": "Истёкший", "reason": "срок подачи истёк (01.01.2020)"},
+        ],
+    }
+    values.update(overrides)
+    return values
+
+
+def test_report_funnel_and_skipped_list(config):
+    paths = build_reports([make_result()], config, make_stats())
+
+    html_text = paths.html.read_text(encoding="utf-8")
+    assert "собрано за окно" in html_text
+    assert "новых" in html_text
+    assert "отсеяно без ИИ" in html_text
+    assert "Оценено ИИ" in html_text
+    assert "впервые: 10" in html_text
+    assert "повторных анализов: 2" in html_text
+    assert "остаются в базе" in html_text
+    assert "Канцелярия" in html_text
+    assert "исключено предфильтром: канцелярия" in html_text
+    assert "Отсеяно без ИИ: 5 — показать, что именно и почему" in html_text
+
+
+def test_report_marks_new_and_urgent(config):
+    fresh = make_result()
+    fresh.is_new = True
+    from datetime import date, timedelta
+
+    fresh.tender.deadline = (date.today() + timedelta(days=1)).strftime("%d.%m.%Y")
+    results = [fresh]
+
+    paths = build_reports(results, config, make_stats())
+
+    html_text = paths.html.read_text(encoding="utf-8")
+    assert "НОВЫЙ" in html_text
+    assert "СРОЧНО" in html_text
+
+
+def test_report_does_not_mark_quiet_and_distant(config):
+    quiet = make_result()
+    quiet.is_new = False
+    from datetime import date, timedelta
+
+    quiet.tender.deadline = (date.today() + timedelta(days=10)).strftime("%d.%m.%Y")
+
+    paths = build_reports([quiet], config, make_stats())
+    html_text = paths.html.read_text(encoding="utf-8")
+    assert "НОВЫЙ" not in html_text
+    assert "СРОЧНО" not in html_text

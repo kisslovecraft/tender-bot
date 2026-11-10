@@ -52,6 +52,29 @@ def test_upsert_and_get_tender(db):
     assert same.region == "Витебская область"
 
 
+def test_known_and_analyzed_external_ids(db):
+    stored = db.upsert_tender(make_tender())
+    db.save_analysis(
+        stored,
+        Analysis(
+            score=7,
+            relevant=True,
+            model="m",
+            analyzed_at=now_iso(),
+        ),
+    )
+    db.upsert_tender(make_tender(external_id="auc2"))
+
+    assert db.known_external_ids("goszakupki", {"auc1", "auc2", "auc3"}) == {
+        "auc1",
+        "auc2",
+    }
+    assert db.analyzed_external_ids("goszakupki", {"auc1", "auc2", "auc3"}) == {
+        "auc1"
+    }
+    assert db.known_external_ids("goszakupki", set()) == set()
+
+
 def test_upsert_keeps_existing_values_when_new_ones_are_empty(db):
     db.upsert_tender(make_tender())
     updated = db.upsert_tender(make_tender(title="", customer="", price_raw="", price_byn=None))

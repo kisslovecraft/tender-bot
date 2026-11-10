@@ -18,9 +18,11 @@ from .models import Analysis, Tender, TenderResult
 from .report import ReportPaths, build_reports, open_report
 from .sources.goszakupki import GoszakupkiSource
 from .telegram import TelegramError, TelegramNotifier
-from .textutils import is_expired, now_iso
+from .textutils import is_expired, now_iso, parse_date
 
 log = logging.getLogger(__name__)
+
+SOURCE_NAME = "goszakupki"
 
 
 @dataclass
@@ -28,9 +30,19 @@ class RunStats:
     date_from: str = ""
     date_to: str = ""
     collected: int = 0
+    known: int = 0
+    new_count: int = 0
     candidates: int = 0
     analyzed: int = 0
+    analyzed_first: int = 0
+    reanalyzed: int = 0
+    rechecks: int = 0
     skipped: int = 0
+    skipped_status: int = 0
+    skipped_expired: int = 0
+    skipped_negative: int = 0
+    skipped_other: int = 0
+    skipped_items: list[dict[str, str]] = field(default_factory=list)
     failed: int = 0
     results: int = 0
     telegram_sent: int = 0
@@ -44,9 +56,19 @@ class RunStats:
             "date_from": self.date_from,
             "date_to": self.date_to,
             "collected": self.collected,
+            "known": self.known,
+            "new_count": self.new_count,
             "candidates": self.candidates,
             "analyzed": self.analyzed,
+            "analyzed_first": self.analyzed_first,
+            "reanalyzed": self.reanalyzed,
+            "rechecks": self.rechecks,
             "skipped": self.skipped,
+            "skipped_status": self.skipped_status,
+            "skipped_expired": self.skipped_expired,
+            "skipped_negative": self.skipped_negative,
+            "skipped_other": self.skipped_other,
+            "skipped_items": self.skipped_items,
             "failed": self.failed,
             "results": self.results,
             "telegram_sent": self.telegram_sent,
@@ -54,6 +76,59 @@ class RunStats:
             "model": self.model,
             "errors": self.errors,
         }
+
+
+def skip_reason_kind(reason: str) -> str:
+    """Classify a prefilter skip reason for the funnel counters."""
+    if reason.startswith("статус"):
+        return "status"
+    if reason.startswith("срок подачи"):
+        return "expired"
+    if reason.startswith("исключено предфильтром"):
+        return "negative"
+    return "other"
+
+
+def funnel_lines(stats: RunStats) -> list[str]:
+    """Human-readable cycle summary, arithmetic-friendly."""
+    sentences: list[str] = []
+    if stats.collected > 0:
+        sentences.append(
+            f"Собрано за окно: {stats.collected} — из них уже видели раньше: "
+            f"{stats.known}, новых: {stats.new_count}."
+        )
+    else:
+        sentences.append("Собрано за окно: 0 — новых тендеров нет.")
+    skip_parts: list[str] = []
+    if stats.skipped_status:
+        skip_parts.append(f"статус/отмена: {stats.skipped_status}")
+    if stats.skipped_expired:
+        skip_parts.append(f"истёк срок: {stats.skipped_expired}")
+    if stats.skipped_negative:
+        skip_parts.append(f"не наша тема: {stats.skipped_negative}")
+    if stats.skipped_other:
+        skip_parts.append(f"прочее: {stats.skipped_other}")
+    if stats.skipped:
+        detail = f" ({', '.join(skip_parts)})" if skip_parts else ""
+        sentences.append(
+            "Отсеяно без ИИ: "
+            f"{stats.skipped}{detail} — это нормально: очевидно неподходящие "
+            "закупки (продукты, мебель, канцелярия и т.п.) и закупки с "
+            "истёкшим сроком подачи. Они не теряются — остаются в базе."
+        )
+    if stats.analyzed:
+        sentences.append(
+            f"Оценено ИИ: {stats.analyzed} (впервые: {stats.analyzed_first}, "
+            f"повторно: {stats.rechecks + stats.reanalyzed})."
+        )
+    if stats.failed:
+        sentences.append(f"Ошибок анализа ИИ: {stats.failed}.")
+    sentences.append(
+        f"Подходящих сейчас: {stats.results} · Отправлено в Telegram: "
+        f"{stats.telegram_sent} · Времени: "
+        f"{stats.duration_sec / 60:.1f} мин."
+    )
+    return sentences
 
 
 class TenderBotService:
@@ -234,6 +309,17 @@ class TenderBotService:
         stats.collected = len(tenders)
         log.info("Собрано уникальных тендеров: %d", stats.collected)
 
+        collected_ids = {tender.external_id for tender in tenders}
+        known_ids = self.db.known_external_ids(SOURCE_NAME, collected_ids)
+        new_ids = collected_ids - known_ids
+        stats.known = len(known_ids)
+        stats.new_count = len(new_ids)
+        log.info(
+            "Из них уже видели раньше: %d, новых: %d",
+            stats.known,
+            stats.new_count,
+        )
+
         self.health.check_zero_tenders(stats.collected, collection.listing_total)
         if stats.collected > 0:
             self.health.check_collection_drop(
@@ -266,6 +352,15 @@ class TenderBotService:
         assert self.analyzer is not None
         criteria_hash = self.analyzer.criteria_hash
         candidates: list[Tender] = []
+        previously_analyzed = self.db.analyzed_external_ids(
+            SOURCE_NAME, collected_ids
+        )
+        skip_kind_counter = {
+            "status": "skipped_status",
+            "expired": "skipped_expired",
+            "negative": "skipped_negative",
+            "other": "skipped_other",
+        }
         for tender in stored:
             if not force and not self.db.needs_analysis(
                 tender.source,
@@ -289,6 +384,12 @@ class TenderBotService:
                 )
                 self.db.save_analysis(tender, analysis)
                 stats.skipped += 1
+                kind = skip_reason_kind(reason)
+                setattr(stats, skip_kind_counter.get(kind, "skipped_other"), getattr(stats, skip_kind_counter.get(kind, "skipped_other")) + 1)
+                if len(stats.skipped_items) < 300:
+                    stats.skipped_items.append(
+                        {"title": tender.title, "reason": reason}
+                    )
                 continue
             candidates.append(tender)
 
@@ -312,6 +413,10 @@ class TenderBotService:
             analysis = self.analyzer.analyze(tender, include_detail=tender.detail_loaded)
             self.db.save_analysis(tender, analysis)
             stats.analyzed += 1
+            if tender.external_id in previously_analyzed:
+                stats.reanalyzed += 1
+            else:
+                stats.analyzed_first += 1
 
             if analysis.error:
                 stats.failed += 1
@@ -351,7 +456,13 @@ class TenderBotService:
                 continue
             if is_expired(tender.deadline):
                 continue
-            preliminary.append(TenderResult(tender=tender, analysis=analysis))
+            preliminary.append(
+                TenderResult(
+                    tender=tender,
+                    analysis=analysis,
+                    is_new=tender.external_id in new_ids,
+                )
+            )
 
         preliminary.sort(
             key=lambda item: (-item.analysis.score, item.tender.deadline or "99.99.9999")
@@ -384,6 +495,7 @@ class TenderBotService:
                 new_analysis = self.analyzer.analyze(result.tender, include_detail=True)
                 self.db.save_analysis(result.tender, new_analysis)
                 stats.analyzed += 1
+                stats.rechecks += 1
                 if new_analysis.error:
                     stats.failed += 1
                     if len(stats.errors) < 50:
@@ -410,9 +522,13 @@ class TenderBotService:
             and result.analysis.score >= self.config.ai_min_score
             and not is_expired(result.tender.deadline)
         ]
-        final_results.sort(
-            key=lambda item: (-item.analysis.score, item.tender.deadline or "99.99.9999")
-        )
+        # Срочные сверху: ближайший срок подачи первым, негарантированные —
+        # в конец. При равных сроках выше оценка.
+        def _deadline_sort_key(result: TenderResult):
+            parsed = parse_date(result.tender.deadline)
+            return (parsed is None, parsed or date.max, -result.analysis.score)
+
+        final_results.sort(key=_deadline_sort_key)
         report_results = final_results[: self.config.report_top_n]
         stats.results = len(final_results)
 

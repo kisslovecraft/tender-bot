@@ -171,3 +171,49 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
 
     service.config = replace(config, ai_detail_recheck=True, fetch_details=False)
     assert service._will_recheck(high, make_analysis(score=10)) is False
+
+
+def test_skip_reason_kind_classifies_prefilter_reasons():
+    from tender_bot.service import skip_reason_kind
+
+    assert skip_reason_kind("статус «Закупка отменена»") == "status"
+    assert skip_reason_kind("срок подачи истёк (01.01.2020)") == "expired"
+    assert skip_reason_kind("исключено предфильтром: мебель") == "negative"
+    assert skip_reason_kind("что-то ещё") == "other"
+
+
+def test_funnel_lines_are_readable_and_consistent():
+    from tender_bot.service import funnel_lines
+
+    stats = RunStats(
+        collected=1289,
+        known=1183,
+        new_count=106,
+        candidates=106,
+        skipped=14,
+        skipped_status=6,
+        skipped_expired=5,
+        skipped_negative=3,
+        analyzed=117,
+        analyzed_first=92,
+        reanalyzed=14,
+        rechecks=11,
+        failed=1,
+        results=53,
+        telegram_sent=3,
+        duration_sec=348.0,
+    )
+    lines = funnel_lines(stats)
+    text = "\n".join(lines)
+
+    assert "1289" in text
+    assert "новых: 106" in text
+    assert "Отсеяно без ИИ" in text
+    assert "статус/отмена: 6" in text
+    assert "истёк срок: 5" in text
+    assert "не наша тема: 3" in text
+    assert "остаются в базе" in text
+    assert "впервые: 92" in text
+    assert "повторно: 25" in text
+    assert "Подходящих сейчас: 53" in text
+    assert "Telegram: 3" in text

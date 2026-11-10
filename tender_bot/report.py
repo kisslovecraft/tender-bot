@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from .config import Config
 from .documents import normalize_documents
 from .models import TenderResult
-from .textutils import clean_text, format_deadline, truncate
+from .textutils import clean_text, format_deadline, parse_date, truncate
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +79,24 @@ def _meta_item(label: str, value: str) -> str:
         f'<span class="meta-item"><span class="meta-label">{_escape(label)}</span>'
         f"<span>{_escape(value)}</span></span>"
     )
+
+
+def _days_left(deadline: str, today: date | None = None) -> int | None:
+    parsed = parse_date(deadline)
+    if parsed is None:
+        return None
+    return (parsed - (today or date.today())).days
+
+
+def _badges_html(result: TenderResult) -> str:
+    badges: list[str] = []
+    if result.is_new:
+        badges.append('<span class="badge badge-new">НОВЫЙ</span>')
+    days = _days_left(result.tender.deadline)
+    if days is not None and 0 <= days <= 2:
+        text = "СРОЧНО — сегодня" if days == 0 else f"СРОЧНО — {days} дн."
+        badges.append(f'<span class="badge badge-urgent">{_escape(text)}</span>')
+    return "".join(f"<div>{badge}</div>" for badge in badges)
 
 
 def _lots_html(result: TenderResult) -> str:
@@ -173,6 +191,7 @@ def _card_html(result: TenderResult) -> str:
       <div class="card-head">
         <div class="score">{score}<span>/10</span></div>
         <h2>{title_html}</h2>
+        <div class="badges">{_badges_html(result)}</div>
       </div>
       <div class="meta">{meta}</div>
       <p class="reason">{reason}</p>
@@ -180,6 +199,67 @@ def _card_html(result: TenderResult) -> str:
       {''.join(details_parts)}
     </article>
     """
+
+
+def _funnel_html(stats: dict) -> str:
+    """Plain-language cycle summary shown in the report header."""
+    lines: list[str] = []
+    collected = int(stats.get("collected") or 0)
+    if collected > 0:
+        lines.append(
+            f"Собрано за окно: <b>{collected}</b> — из них уже видели раньше: "
+            f"{int(stats.get('known') or 0)}, новых: {int(stats.get('new_count') or 0)}."
+        )
+    else:
+        lines.append("Собрано за окно: 0 — новых тендеров нет.")
+    skipped = int(stats.get("skipped") or 0)
+    if skipped:
+        parts = []
+        for label, key in (
+            ("статус/отмена", "skipped_status"),
+            ("истёк срок", "skipped_expired"),
+            ("не наша тема", "skipped_negative"),
+            ("прочее", "skipped_other"),
+        ):
+            if int(stats.get(key) or 0):
+                parts.append(f"{label}: {stats[key]}")
+        detail = f" ({', '.join(parts)})" if parts else ""
+        lines.append(
+            f"Отсеяно без ИИ: <b>{skipped}</b>{detail} — это нормально: "
+            "очевидно неподходящие закупки (продукты, мебель, канцелярия и "
+            "т.п.) и закупки с истёкшим сроком подачи. Они не теряются — "
+            "остаются в базе."
+        )
+    analyzed = int(stats.get("analyzed") or 0)
+    if analyzed:
+        lines.append(
+            f"Оценено ИИ: <b>{analyzed}</b> (впервые: "
+            f"{int(stats.get('analyzed_first') or 0)}, повторных анализов: "
+            f"{int(stats.get('reanalyzed') or 0) + int(stats.get('rechecks') or 0)})."
+        )
+    if int(stats.get("failed") or 0):
+        lines.append(f"Ошибок анализа ИИ: <b>{stats.get('failed')}</b>.")
+
+    paragraphs = "".join(f"<p>{line}</p>" for line in lines)
+    skipped_html = ""
+    skipped_items = stats.get("skipped_items") or []
+    if skipped_items:
+        items = "".join(
+            f"<li><b>{_escape(item.get('title', ''))}</b>: "
+            f"{_escape(item.get('reason', ''))}</li>"
+            for item in skipped_items[:200]
+        )
+        shown_note = (
+            ""
+            if len(skipped_items) <= 200
+            else f"<li class=\"muted\">… и ещё {len(skipped_items) - 200}.</li>"
+        )
+        skipped_html = (
+            f'<details class="skipped"><summary>Отсеяно без ИИ: '
+            f"{skipped} — показать, что именно и почему</summary>"
+            f"<ul>{items}{shown_note}</ul></details>"
+        )
+    return f'<div class="funnel">{paragraphs}{skipped_html}</div>'
 
 
 def _render_html(results: list[TenderResult], stats: dict) -> str:
@@ -249,6 +329,19 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     }}
     .stat b {{ display: block; font-size: 20px; }}
     .stat span {{ color: #c9d6e2; font-size: 12px; }}
+    .funnel {{
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin: 0 0 16px;
+      font-size: 13px;
+    }}
+    .funnel p {{ margin: 4px 0; }}
+    details.skipped {{ margin-top: 6px; }}
+    details.skipped summary {{ cursor: pointer; color: var(--accent); font-size: 13px; }}
+    details.skipped ul {{ margin: 8px 0 0; padding-left: 18px; font-size: 13px; }}
+    details.skipped .muted {{ color: var(--muted); }}
     main {{ padding: 20px; }}
     .toolbar {{
       display: flex;
@@ -289,6 +382,19 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     .card.score-7 {{ border-left-color: var(--good); }}
     .card.score-6 {{ border-left-color: var(--border); }}
     .card-head {{ display: flex; gap: 12px; align-items: flex-start; }}
+    .card-head h2 {{ flex: 1 1 auto; }}
+    .badges {{ display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }}
+    .badge {{
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .3px;
+      border-radius: 999px;
+      padding: 3px 9px;
+      white-space: nowrap;
+    }}
+    .badge-new {{ background: #e63946; color: #fff; }}
+    .badge-urgent {{ background: #fff4e5; color: #9a4b0f; border: 1px solid #f0d4b8; }}
     .score {{
       flex: 0 0 auto;
       width: 54px;
@@ -368,10 +474,10 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     <h1>Тендеры для ООО «АЛДЕН-КОРП»</h1>
     <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · Сформировано: {generated}</p>
     <div class="stats">
-      <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано</span></div>
-      <div class="stat"><b>{_escape(stats.get('candidates', 0))}</b><span>к анализу</span></div>
-      <div class="stat"><b>{_escape(stats.get('analyzed', 0))}</b><span>проанализировано</span></div>
-      <div class="stat"><b>{_escape(stats.get('skipped', 0))}</b><span>пропущено</span></div>
+      <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано за окно</span></div>
+      <div class="stat"><b>{_escape(stats.get('new_count', 0))}</b><span>новых</span></div>
+      <div class="stat"><b>{_escape(stats.get('skipped', 0))}</b><span>отсеяно без ИИ</span></div>
+      <div class="stat"><b>{_escape(stats.get('analyzed', 0))}</b><span>оценено ИИ</span></div>
       <div class="stat"><b>{_escape(stats.get('results', 0))}</b><span>подходящих</span></div>
       <div class="stat"><b>{_escape(stats.get('telegram_sent', 0))}</b><span>в Telegram</span></div>
       <div class="stat"><b>{_escape(duration_text)}</b><span>время</span></div>
@@ -379,6 +485,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
   </div>
 </header>
 <main>
+  {_funnel_html(stats)}
   <div class="toolbar">
     <input id="search" type="search" placeholder="Поиск по названию, заказчику, причине, категории...">
     <button type="button" data-score-filter="all" class="active">Все</button>
