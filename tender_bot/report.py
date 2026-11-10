@@ -1,0 +1,515 @@
+from __future__ import annotations
+
+import csv
+import html
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from .config import Config
+from .models import TenderResult
+from .textutils import clean_text, truncate
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class ReportPaths:
+    html: Path
+    json: Path
+    csv: Path
+    latest_html: Path
+
+
+def _result_to_dict(result: TenderResult) -> dict:
+    tender = result.tender
+    analysis = result.analysis
+    return {
+        "score": analysis.score,
+        "relevant": analysis.relevant,
+        "category": analysis.category,
+        "reason": analysis.reason,
+        "signals": analysis.signals,
+        "id": tender.external_id,
+        "number": tender.number,
+        "title": tender.title,
+        "customer": tender.customer,
+        "price": tender.display_price,
+        "price_byn": tender.price_byn,
+        "deadline": tender.deadline,
+        "procedure": tender.procedure,
+        "status": tender.status,
+        "region": tender.region,
+        "industry": tender.industry,
+        "published": tender.published,
+        "delivery_place": tender.delivery_place,
+        "okrb": tender.okrb,
+        "url": tender.url,
+        "lots": tender.lots,
+        "documents": tender.documents,
+        "search_query": tender.search_query,
+        "first_seen_at": tender.first_seen_at,
+        "last_seen_at": tender.last_seen_at,
+    }
+
+
+def _score_class(score: int) -> str:
+    if score >= 9:
+        return "score-9"
+    if score >= 7:
+        return "score-7"
+    return "score-6"
+
+
+def _escape(value: object) -> str:
+    return html.escape(str(value or ""), quote=True)
+
+
+def _meta_item(label: str, value: str) -> str:
+    if not value:
+        return ""
+    return (
+        f'<span class="meta-item"><span class="meta-label">{_escape(label)}</span>'
+        f"<span>{_escape(value)}</span></span>"
+    )
+
+
+def _lots_html(result: TenderResult) -> str:
+    lots = result.tender.lots
+    if not lots:
+        return ""
+    keys = list(lots[0].keys())
+    if not keys:
+        return ""
+    header = "".join(f"<th>{_escape(key)}</th>" for key in keys)
+    rows = []
+    for lot in lots[:10]:
+        cells = "".join(f"<td>{_escape(lot.get(key, ''))}</td>" for key in keys)
+        rows.append(f"<tr>{cells}</tr>")
+    return (
+        '<div class="table-wrap"><table class="lots">'
+        f"<thead><tr>{header}</tr></thead><tbody>{''.join(rows)}</tbody>"
+        "</table></div>"
+    )
+
+
+def _documents_html(result: TenderResult) -> str:
+    documents = result.tender.documents
+    if not documents:
+        return ""
+    items = []
+    for document in documents[:20]:
+        name = _escape(document.get("name", "документ"))
+        url = _escape(document.get("url", ""))
+        if url:
+            items.append(f'<li><a href="{url}" target="_blank" rel="noopener">{name}</a></li>')
+        else:
+            items.append(f"<li>{name}</li>")
+    return f'<div class="documents"><h4>Документы</h4><ul>{"".join(items)}</ul></div>'
+
+
+def _card_html(result: TenderResult) -> str:
+    tender = result.tender
+    analysis = result.analysis
+    score = analysis.score
+    title = _escape(tender.title or tender.external_id)
+    url = _escape(tender.url)
+    title_html = (
+        f'<a href="{url}" target="_blank" rel="noopener">{title}</a>' if url else title
+    )
+
+    meta = "".join(
+        [
+            _meta_item("Заказчик", tender.customer),
+            _meta_item("Цена", tender.display_price),
+            _meta_item("Срок", tender.deadline),
+            _meta_item("Категория", analysis.category),
+            _meta_item("Процедура", tender.procedure),
+            _meta_item("Статус", tender.status),
+            _meta_item("Регион", tender.region),
+            _meta_item("Место поставки", tender.delivery_place),
+            _meta_item("Отрасль", tender.industry),
+            _meta_item("ОКРБ", tender.okrb),
+            _meta_item("Опубликовано", tender.published),
+            _meta_item("Номер", tender.number or tender.external_id),
+        ]
+    )
+
+    signals = "".join(
+        f'<span class="signal">{_escape(signal)}</span>' for signal in analysis.signals[:8]
+    )
+    reason = _escape(analysis.reason or "Причина не указана")
+
+    details_parts = []
+    lots_html = _lots_html(result)
+    docs_html = _documents_html(result)
+    if lots_html or docs_html:
+        details_parts.append(
+            f'<details><summary>Лоты и документы</summary>{lots_html}{docs_html}</details>'
+        )
+
+    search_text = " ".join(
+        [
+            tender.title,
+            tender.customer,
+            analysis.category,
+            analysis.reason,
+            " ".join(analysis.signals),
+            tender.procedure,
+            tender.region,
+            tender.delivery_place,
+        ]
+    ).lower()
+
+    return f"""
+    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}">
+      <div class="card-head">
+        <div class="score">{score}<span>/10</span></div>
+        <h2>{title_html}</h2>
+      </div>
+      <div class="meta">{meta}</div>
+      <p class="reason">{reason}</p>
+      <div class="signals">{signals}</div>
+      {''.join(details_parts)}
+    </article>
+    """
+
+
+def _render_html(results: list[TenderResult], stats: dict) -> str:
+    generated = datetime.now().strftime("%d.%m.%Y %H:%M")
+    duration = float(stats.get("duration_sec") or 0)
+    duration_text = f"{duration / 60:.1f} мин" if duration >= 60 else f"{duration:.0f} сек"
+    cards = "".join(_card_html(result) for result in results)
+    if not cards:
+        cards = (
+            '<div class="empty">Подходящих тендеров не найдено. '
+            "Попробуйте увеличить период или изменить criteria.txt.</div>"
+        )
+
+    errors = stats.get("errors") or []
+    errors_html = ""
+    if errors:
+        items = "".join(
+            f"<li><b>{_escape(item.get('title', ''))}</b>: {_escape(item.get('error', ''))}</li>"
+            for item in errors[:30]
+        )
+        errors_html = (
+            f'<details class="errors"><summary>Ошибки анализа: {len(errors)}</summary>'
+            f"<ul>{items}</ul></details>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Тендеры — {_escape(stats.get('date_to', ''))}</title>
+  <style>
+    :root {{
+      --bg: #f4f6f8;
+      --card: #ffffff;
+      --text: #1c2733;
+      --muted: #617080;
+      --line: #dfe5ea;
+      --accent: #1f6feb;
+      --high: #1f9d55;
+      --good: #b7791f;
+      --border: #c05621;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }}
+    header {{
+      background: linear-gradient(135deg, #13202e, #24425f);
+      color: #fff;
+      padding: 28px 20px 24px;
+    }}
+    header .wrap, main {{ max-width: 1180px; margin: 0 auto; }}
+    h1 {{ margin: 0 0 6px; font-size: 26px; }}
+    .subtitle {{ color: #c9d6e2; margin: 0 0 18px; }}
+    .stats {{ display: flex; flex-wrap: wrap; gap: 10px; }}
+    .stat {{
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 10px;
+      padding: 8px 12px;
+      min-width: 105px;
+    }}
+    .stat b {{ display: block; font-size: 20px; }}
+    .stat span {{ color: #c9d6e2; font-size: 12px; }}
+    main {{ padding: 20px; }}
+    .toolbar {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 16px;
+    }}
+    .toolbar input {{
+      flex: 1 1 280px;
+      min-width: 220px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      font-size: 14px;
+      background: #fff;
+    }}
+    .toolbar button {{
+      padding: 9px 13px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: #fff;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 13px;
+    }}
+    .toolbar button.active {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
+    .card {{
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-left: 5px solid var(--good);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 2px rgba(15, 30, 50, .04);
+    }}
+    .card.score-9 {{ border-left-color: var(--high); }}
+    .card.score-7 {{ border-left-color: var(--good); }}
+    .card.score-6 {{ border-left-color: var(--border); }}
+    .card-head {{ display: flex; gap: 12px; align-items: flex-start; }}
+    .score {{
+      flex: 0 0 auto;
+      width: 54px;
+      height: 54px;
+      border-radius: 12px;
+      display: flex;
+      align-items: baseline;
+      justify-content: center;
+      padding-top: 10px;
+      font-size: 24px;
+      font-weight: 700;
+      background: #eef4ff;
+      color: var(--accent);
+    }}
+    .score span {{ font-size: 12px; font-weight: 500; color: var(--muted); }}
+    .card h2 {{ margin: 2px 0 0; font-size: 18px; line-height: 1.3; }}
+    .card h2 a {{ color: var(--text); text-decoration: none; }}
+    .card h2 a:hover {{ color: var(--accent); text-decoration: underline; }}
+    .meta {{ display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0 10px; }}
+    .meta-item {{ font-size: 13px; color: var(--text); }}
+    .meta-label {{ color: var(--muted); margin-right: 5px; }}
+    .reason {{ margin: 8px 0 10px; color: #2c3b4a; }}
+    .signals {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }}
+    .signal {{
+      background: #f0f4f8;
+      color: #3d5266;
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 12px;
+    }}
+    details {{ margin-top: 8px; }}
+    summary {{ cursor: pointer; color: var(--accent); font-size: 13px; }}
+    .table-wrap {{ overflow-x: auto; margin-top: 10px; }}
+    table.lots {{ border-collapse: collapse; width: 100%; font-size: 12px; }}
+    table.lots th, table.lots td {{
+      border: 1px solid var(--line);
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+      word-break: break-word;
+    }}
+    table.lots th {{ background: #f7f9fb; color: var(--muted); font-weight: 600; }}
+    .documents {{ margin-top: 12px; }}
+    .documents h4 {{ margin: 0 0 6px; font-size: 13px; }}
+    .documents ul {{ margin: 0; padding-left: 18px; font-size: 13px; }}
+    .documents a {{ color: var(--accent); }}
+    .errors {{
+      background: #fff8f0;
+      border: 1px solid #f0d4b8;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 16px 0;
+      font-size: 13px;
+    }}
+    .errors summary {{ color: #9a4b0f; font-weight: 600; }}
+    .errors ul {{ margin: 8px 0 0; padding-left: 18px; }}
+    .empty {{
+      background: #fff;
+      border: 1px dashed var(--line);
+      border-radius: 12px;
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+    }}
+    footer {{ color: var(--muted); font-size: 12px; padding: 8px 0 28px; text-align: center; }}
+    @media (max-width: 640px) {{
+      header {{ padding: 20px 14px; }}
+      main {{ padding: 14px; }}
+      .score {{ width: 46px; height: 46px; font-size: 21px; padding-top: 8px; }}
+      .card h2 {{ font-size: 16px; }}
+    }}
+  </style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Тендеры для ООО «АЛДЕН-КОРП»</h1>
+    <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · Сформировано: {generated}</p>
+    <div class="stats">
+      <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано</span></div>
+      <div class="stat"><b>{_escape(stats.get('candidates', 0))}</b><span>к анализу</span></div>
+      <div class="stat"><b>{_escape(stats.get('analyzed', 0))}</b><span>проанализировано</span></div>
+      <div class="stat"><b>{_escape(stats.get('skipped', 0))}</b><span>пропущено</span></div>
+      <div class="stat"><b>{_escape(stats.get('results', 0))}</b><span>подходящих</span></div>
+      <div class="stat"><b>{_escape(stats.get('telegram_sent', 0))}</b><span>в Telegram</span></div>
+      <div class="stat"><b>{_escape(duration_text)}</b><span>время</span></div>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="toolbar">
+    <input id="search" type="search" placeholder="Поиск по названию, заказчику, причине, категории...">
+    <button type="button" data-score-filter="all" class="active">Все</button>
+    <button type="button" data-score-filter="9">9–10</button>
+    <button type="button" data-score-filter="7">7–8</button>
+    <button type="button" data-score-filter="6">6</button>
+  </div>
+  {errors_html}
+  <div id="cards">
+    {cards}
+  </div>
+  <footer>
+    Модель: {_escape(stats.get('model', ''))} · Ошибок анализа: {_escape(stats.get('failed', 0))}
+  </footer>
+</main>
+<script>
+  const cards = Array.from(document.querySelectorAll('.card'));
+  const search = document.getElementById('search');
+  let scoreFilter = 'all';
+
+  function applyFilters() {{
+    const query = (search.value || '').toLowerCase().trim();
+    for (const card of cards) {{
+      const text = card.dataset.text || '';
+      const score = parseInt(card.dataset.score || '0', 10);
+      let visible = text.includes(query);
+      if (scoreFilter === '9') visible = visible && score >= 9;
+      else if (scoreFilter === '7') visible = visible && score >= 7 && score <= 8;
+      else if (scoreFilter === '6') visible = visible && score === 6;
+      card.style.display = visible ? '' : 'none';
+    }}
+  }}
+
+  search.addEventListener('input', applyFilters);
+  document.querySelectorAll('[data-score-filter]').forEach((button) => {{
+    button.addEventListener('click', () => {{
+      scoreFilter = button.dataset.scoreFilter;
+      document.querySelectorAll('[data-score-filter]').forEach((item) => {{
+        item.classList.toggle('active', item === button);
+      }});
+      applyFilters();
+    }});
+  }});
+</script>
+</body>
+</html>
+"""
+
+
+def _write_csv(path: Path, results: list[TenderResult]) -> None:
+    fields = [
+        "score",
+        "title",
+        "customer",
+        "price",
+        "deadline",
+        "category",
+        "reason",
+        "signals",
+        "procedure",
+        "status",
+        "region",
+        "delivery_place",
+        "url",
+        "number",
+        "industry",
+        "published",
+        "okrb",
+    ]
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, delimiter=";", lineterminator="\n")
+        writer.writeheader()
+        for result in results:
+            row = _result_to_dict(result)
+            writer.writerow(
+                {
+                    "score": row["score"],
+                    "title": row["title"],
+                    "customer": row["customer"],
+                    "price": row["price"],
+                    "deadline": row["deadline"],
+                    "category": row["category"],
+                    "reason": row["reason"],
+                    "signals": "; ".join(row["signals"]),
+                    "procedure": row["procedure"],
+                    "status": row["status"],
+                    "region": row["region"],
+                    "delivery_place": row["delivery_place"],
+                    "url": row["url"],
+                    "number": row["number"],
+                    "industry": row["industry"],
+                    "published": row["published"],
+                    "okrb": row["okrb"],
+                }
+            )
+
+
+def build_reports(results: list[TenderResult], config: Config, stats: dict) -> ReportPaths:
+    config.report_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    base_name = f"report_{timestamp}"
+    html_path = config.report_dir / f"{base_name}.html"
+    json_path = config.report_dir / f"{base_name}.json"
+    csv_path = config.report_dir / f"{base_name}.csv"
+    latest_html = config.report_dir / "latest.html"
+    latest_json = config.report_dir / "latest.json"
+    latest_csv = config.report_dir / "latest.csv"
+
+    html_path.write_text(_render_html(results, stats), encoding="utf-8")
+    json_path.write_text(
+        json.dumps([_result_to_dict(result) for result in results], ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    _write_csv(csv_path, results)
+
+    shutil.copyfile(html_path, latest_html)
+    shutil.copyfile(json_path, latest_json)
+    shutil.copyfile(csv_path, latest_csv)
+
+    log.info("HTML-отчёт: %s", html_path)
+    log.info("JSON-отчёт: %s", json_path)
+    log.info("CSV-отчёт: %s", csv_path)
+    return ReportPaths(html=html_path, json=json_path, csv=csv_path, latest_html=latest_html)
+
+
+def open_report(path: Path) -> None:
+    try:
+        if os.name == "nt":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception as exc:
+        log.warning("Не удалось открыть отчёт %s: %s", path, exc)

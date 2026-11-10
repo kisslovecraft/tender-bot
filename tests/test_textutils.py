@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from tender_bot.textutils import (
+    clean_text,
+    contains_any,
+    format_price,
+    is_expired,
+    normalize_text,
+    parse_date,
+    parse_price,
+    truncate,
+)
+
+
+def test_clean_text_collapses_whitespace_and_nbsp():
+    assert clean_text("  Песок\u00a0 строительный \n\n с доставкой  ") == (
+        "Песок строительный с доставкой"
+    )
+    assert clean_text(None) == ""
+
+
+def test_normalize_text_lowercases_and_replaces_yo():
+    assert normalize_text("ПГС, Ёлка и ЩЕБЕНЬ") == "пгс, елка и щебень"
+
+
+def test_contains_any_is_case_and_yo_insensitive():
+    hits = contains_any("Доставка песка и щебня, Ёмкость", ("ПЕСОК", "пес", "щеб", "ёмкость"))
+    assert hits == ["пес", "щеб", "ёмкость"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("3 960.88 BYN", 3960.88),
+        ("1 135 363.37 BYN", 1135363.37),
+        ("3 960,88 BYN", 3960.88),
+        ("734 BYN", 734.0),
+        ("бел. руб. 1 200,50", 1200.5),
+        ("-", None),
+        ("", None),
+        (None, None),
+        ("не указана", None),
+    ],
+)
+def test_parse_price(raw, expected):
+    assert parse_price(raw) == expected
+
+
+def test_format_price():
+    assert format_price(3960.88) == "3 960,88 BYN"
+    assert format_price(None, "734 BYN") == "734 BYN"
+    assert format_price(None) == "—"
+
+
+def test_parse_date_supports_site_and_iso_formats():
+    assert parse_date("12.11.2026") == date(2026, 11, 12)
+    assert parse_date("2026-11-12") == date(2026, 11, 12)
+    assert parse_date("12.11.2026 15:30") == date(2026, 11, 12)
+    assert parse_date("31.02.2026") is None
+    assert parse_date("") is None
+
+
+def test_is_expired():
+    today = date(2026, 11, 9)
+    assert is_expired("08.11.2026", today) is True
+    assert is_expired("09.11.2026", today) is False
+    assert is_expired("10.11.2026", today) is False
+    assert is_expired("", today) is False
+
+
+def test_truncate():
+    assert truncate("Короткий текст", 50) == "Короткий текст"
+    assert truncate("Длинный текст", 8) == "Длинный…"
+    assert truncate(None, 5) == ""

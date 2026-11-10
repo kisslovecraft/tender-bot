@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import logging
+import re
+
+from ..config import Config
+from ..models import Analysis, Tender
+from ..textutils import contains_any, is_expired, normalize_text, now_iso
+from .ollama import OllamaClient, OllamaError
+from .prompts import build_system_prompt, build_user_prompt
+
+log = logging.getLogger(__name__)
+
+OTHER_REGION_MARKERS = (
+    "минск",
+    "гомель",
+    "гродн",
+    "брест",
+    "могилев",
+    "могилёв",
+)
+RAILWAY_STRONG_PATTERNS = (
+    re.compile(r"(?<![а-яa-z])рельс"),
+    re.compile(r"шпал(?!ер)"),
+    re.compile(r"стрелочн"),
+    re.compile(r"верхнее строение"),
+    re.compile(r"верхнего строения"),
+)
+NON_RAILWAY_RAIL_MARKERS = (
+    "интерактивн",
+    "панел",
+    "штор",
+    "мебел",
+    "шкаф",
+    "направляющ",
+)
+RAILWAY_CONTEXT_KEYWORDS = (
+    "пут",
+    "переезд",
+    "настил",
+    "ветк",
+    "жби",
+    "железобетон",
+)
+RAILWAY_GENERIC = "железнодорож"
+RAILWAY_TOKEN = re.compile(r"(?<![а-яa-z])жд(?![а-яa-z])")
+EQUIPMENT_PATTERNS = (
+    re.compile(r"погрузчик"),
+    re.compile(r"экскаватор"),
+    re.compile(r"самосвал"),
+    re.compile(r"автомобил(?!ьн)"),
+    re.compile(r"автобус(?!н)"),
+    re.compile(r"кран"),
+    re.compile(r"манипулятор"),
+    re.compile(r"бетоносмеситель"),
+    re.compile(r"миксер"),
+    re.compile(r"прицеп"),
+)
+REPAIR_EQUIPMENT_RE = re.compile(
+    r"(?:ремонт|обслуживан|диагностик)[а-яa-z]*\s+"
+    r"(?:[а-яa-z-]+\s+)?"
+    r"(?:погрузчик|экскаватор|самосвал|автомобил(?!ьн)|автобус(?!н)|кран|"
+    r"манипулятор|бетоносмеситель|миксер|прицеп)"
+)
+RENTAL_WORDS = ("услуг", "наём", "наем")
+BULK_WORDS = ("пес", "щеб", "грави", "пгс", "грунт", "керамз", "отсев", "инертн", "сыпуч")
+NON_PROFILE_MARKERS = (
+    "технический надзор",
+    "технического надзора",
+    "техническому надзору",
+    "технадзор",
+    "инженерная организация",
+    "инженерной организации",
+    "инженерные услуги",
+    "инженерных услуг",
+    "авторский надзор",
+    "авторского надзора",
+    "проектные работы",
+    "проектных работ",
+    "изыскательск",
+    "гидрогеолог",
+    "эксплуатационных запасов",
+    "оценка запасов",
+    "оценке запасов",
+    "артезианск",
+    "транспортно-экспедицион",
+    "геодез",
+    "в натуру",
+    "обследование фундаментов",
+    "обследования фундаментов",
+    "экспертиза",
+    "экспертизы",
+)
+PASSENGER_MARKERS = (
+    "пассажир",
+    "перевозка людей",
+    "перевозки людей",
+    "перевозка детей",
+    "перевозки детей",
+    "автобусные перевозки",
+    "подвоз детей",
+    "подвоз учащихся",
+)
+PASSENGER_CONTEXT = (
+    "дюсш",
+    "детско-юношеск",
+    "школ",
+    "детский сад",
+    "детского сада",
+    "гимнази",
+    "колледж",
+    "образовани",
+)
+CARGO_MARKERS = (
+    "груз",
+    "доставк",
+    "материал",
+    "пес",
+    "щеб",
+    "грави",
+    "пгс",
+    "жби",
+    "оборудован",
+    "товар",
+)
+MISMATCH_REASON_MARKERS = (
+    "не соответствует профилю",
+    "не соответствуют профилю",
+    "не соответствует деятельности",
+    "не соответствуют деятельности",
+    "не соответствует специализации",
+    "не соответствует нашей специализации",
+    "не входит в профиль",
+    "не входят в профиль",
+    "не входит в специализацию",
+    "не относятся к профилю",
+    "не относится к профилю",
+    "не наша специализация",
+)
+GEOGRAPHY_PENALTY_MARKERS = (
+    "не витебск",
+    "вне витебск",
+    "могилев",
+    "могилёв",
+    "минск",
+    "гомель",
+    "гродн",
+    "брест",
+)
+
+
+def _region_status(tender: Tender) -> str:
+    """Return 'vitebsk', 'other' or 'unknown' based on known geography.
+
+    The region field takes priority; the delivery place is used when the
+    region is missing or does not name a known area (for example, just
+    "Республика Беларусь").
+    """
+    for value in (tender.region, tender.delivery_place):
+        text = normalize_text(value)
+        if not text:
+            continue
+        if "витебск" in text:
+            return "vitebsk"
+        if any(marker in text for marker in OTHER_REGION_MARKERS):
+            return "other"
+    return "unknown"
+
+
+def _is_railway(tender: Tender) -> bool:
+    parts = [tender.title, tender.procedure, tender.industry]
+    for lot in tender.lots:
+        parts.extend(str(value) for value in lot.values())
+    text = normalize_text(" ".join(parts))
+    strong_patterns = RAILWAY_STRONG_PATTERNS
+    if "рельс" in text and any(
+        marker in text for marker in NON_RAILWAY_RAIL_MARKERS
+    ):
+        # "рельсовые системы" for panels, curtains or furniture are not railway.
+        strong_patterns = RAILWAY_STRONG_PATTERNS[1:]
+    if any(pattern.search(text) for pattern in strong_patterns):
+        return True
+    has_context = any(keyword in text for keyword in RAILWAY_CONTEXT_KEYWORDS)
+    has_railway_word = RAILWAY_GENERIC in text or bool(RAILWAY_TOKEN.search(text))
+    return has_context and has_railway_word
+
+
+def _subject_text(tender: Tender) -> str:
+    """Join the tender title, procedure and lot subjects.
+
+    Lot values can contain delivery addresses and payment terms, so only the
+    procurement subject is included to avoid false matches.
+    """
+    parts = [tender.title, tender.procedure]
+    for lot in tender.lots:
+        subject = lot.get("Предмет закупки")
+        if subject:
+            parts.append(str(subject))
+    return normalize_text(" ".join(parts))
+
+
+def _is_equipment_purchase(tender: Tender) -> bool:
+    """Detect buying/repairing equipment instead of renting it with a crew."""
+    title = normalize_text(tender.title)
+    text = _subject_text(tender)
+    if any(word in text for word in BULK_WORDS):
+        return False
+    if "аренд" in text or "экипаж" in text:
+        return False
+    if REPAIR_EQUIPMENT_RE.search(title):
+        return True
+    if any(word in title for word in RENTAL_WORDS):
+        return False
+    first_words = title.split()[:3]
+    return any(
+        any(pattern.search(word) for pattern in EQUIPMENT_PATTERNS)
+        for word in first_words
+    )
+
+
+def _is_non_profile_service(tender: Tender) -> bool:
+    """Detect supervision, design, survey and similar services."""
+    text = _subject_text(tender)
+    return any(marker in text for marker in NON_PROFILE_MARKERS)
+
+
+def _is_passenger_transport(tender: Tender) -> bool:
+    """Detect passenger transport, including school runs described generically."""
+    text = _subject_text(tender)
+    if any(marker in text for marker in PASSENGER_MARKERS):
+        return True
+    if any(marker in text for marker in CARGO_MARKERS):
+        return False
+    return "транспортн" in text and any(
+        marker in text for marker in PASSENGER_CONTEXT
+    )
+
+
+def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
+    """Enforce hard company rules that a small local model may ignore.
+
+    The model is good at semantic matching but inconsistent with strict
+    geography and mismatch rules. These deterministic caps protect report
+    quality without hiding the model's reasoning.
+    """
+    score = analysis.score
+    relevant = analysis.relevant
+    notes: list[str] = []
+    region = _region_status(tender)
+    railway = _is_railway(tender)
+    non_profile = _is_non_profile_service(tender)
+    passenger = _is_passenger_transport(tender)
+    equipment = _is_equipment_purchase(tender)
+    hard_capped = non_profile or passenger or equipment
+
+    if not railway and region == "other" and score > 5:
+        score = 5
+        relevant = False
+        notes.append("регион вне Витебской области")
+
+    if not railway and region == "unknown" and score > 6:
+        score = 6
+        relevant = score >= 6
+        notes.append("география не подтверждена")
+
+    if non_profile and score > 5:
+        score = 5
+        relevant = False
+        notes.append("услуга вне профиля (надзор/проектирование/изыскания)")
+
+    if passenger and score > 5:
+        score = 5
+        relevant = False
+        notes.append("пассажирские перевозки вне профиля")
+
+    if equipment and score > 5:
+        score = 5
+        relevant = False
+        notes.append("покупка/ремонт техники, а не аренда с экипажем")
+
+    reason_text = normalize_text(analysis.reason)
+    mismatch_capped = False
+    if score >= 6 and any(marker in reason_text for marker in MISMATCH_REASON_MARKERS):
+        score = 5
+        relevant = False
+        mismatch_capped = True
+        notes.append("причина указывает на несоответствие профилю")
+
+    if railway and score <= 5 and not mismatch_capped and not hard_capped:
+        geography_penalty = any(
+            marker in reason_text for marker in GEOGRAPHY_PENALTY_MARKERS
+        )
+        not_railway = any(
+            marker in reason_text
+            for marker in (
+                "не является железнодорож",
+                "не железнодорож",
+                "не относится к железнодорож",
+            )
+        )
+        if geography_penalty and not not_railway:
+            score = 7
+            relevant = True
+            notes.append("ЖД-работы рассматриваются по всей Беларуси")
+
+    reason = analysis.reason
+    if notes:
+        reason = (reason + " [Автоограничение: " + "; ".join(notes) + "]")[:600]
+
+    return Analysis(
+        score=score,
+        relevant=relevant,
+        category=analysis.category,
+        reason=reason,
+        signals=analysis.signals,
+        model=analysis.model,
+        error=analysis.error,
+        analyzed_at=analysis.analyzed_at,
+    )
+
+
+def prefilter(tender: Tender, config: Config) -> tuple[bool, str]:
+    """Cheap local filter for obviously unsuitable or expired tenders."""
+    if not config.prefilter_enabled:
+        return False, ""
+
+    status = normalize_text(tender.status)
+    for bad_status in config.skip_status_keywords:
+        if normalize_text(bad_status) in status:
+            return True, f"статус «{tender.status}»"
+
+    if is_expired(tender.deadline):
+        return True, f"срок подачи истёк ({tender.deadline})"
+
+    text = " ".join([tender.title, tender.procedure])
+    negative_hits = contains_any(text, config.negative_keywords)
+    if negative_hits:
+        positive_hits = contains_any(text, config.positive_keywords)
+        if not positive_hits:
+            return True, "исключено предфильтром: " + ", ".join(negative_hits[:3])
+    return False, ""
+
+
+def normalize_analysis(data: dict, model: str) -> Analysis:
+    score = data.get("score", 0)
+    try:
+        score = int(score)
+    except (TypeError, ValueError):
+        score = 0
+    score = max(0, min(10, score))
+
+    relevant = bool(data.get("relevant", score >= 6))
+    category = str(data.get("category", "")).strip()[:120]
+    reason = str(data.get("reason", "")).strip()[:600]
+
+    signals_raw = data.get("signals", [])
+    if isinstance(signals_raw, str):
+        signals_raw = [signals_raw]
+    signals: list[str] = []
+    if isinstance(signals_raw, list):
+        for item in signals_raw[:8]:
+            text = str(item).strip()
+            if text:
+                signals.append(text[:120])
+
+    return Analysis(
+        score=score,
+        relevant=relevant,
+        category=category,
+        reason=reason,
+        signals=signals,
+        model=model,
+    )
+
+
+class TenderAnalyzer:
+    def __init__(self, ollama: OllamaClient, config: Config, criteria: str):
+        self.ollama = ollama
+        self.config = config
+        self.system_prompt = build_system_prompt(criteria)
+
+    def analyze(self, tender: Tender, include_detail: bool = True) -> Analysis:
+        user_prompt = build_user_prompt(tender, include_detail=include_detail)
+        try:
+            data = self.ollama.chat_json(self.system_prompt, user_prompt)
+            analysis = normalize_analysis(data, self.config.ollama_model)
+            analysis = apply_guardrails(tender, analysis)
+            analysis.analyzed_at = now_iso()
+            return analysis
+        except (OllamaError, ValueError, KeyError, TypeError) as exc:
+            log.error("Не удалось проанализировать %s: %s", tender.external_id, exc)
+            return Analysis(
+                score=0,
+                relevant=False,
+                category="Ошибка ИИ",
+                reason=str(exc)[:600],
+                model=self.config.ollama_model,
+                error=str(exc),
+                analyzed_at=now_iso(),
+            )

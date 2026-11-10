@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _int(value: str | None, default: int) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value: str | None, default: float) -> float:
+    try:
+        return float(str(value).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return default
+
+
+def _list(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(part.strip().lower() for part in value.split(",") if part.strip())
+
+
+def _path(value: str | None, default: Path) -> Path:
+    if not value:
+        return default
+    path = Path(value.strip())
+    if not path.is_absolute():
+        path = ROOT / path
+    return path
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path
+    base_url: str
+    request_delay: float
+    request_timeout: float
+    max_retries: int
+    max_pages_per_query: int
+    max_pages_per_keyword: int
+    vitebsk_region_id: int
+    extra_keywords: tuple[str, ...]
+    positive_keywords: tuple[str, ...]
+    negative_keywords: tuple[str, ...]
+    skip_status_keywords: tuple[str, ...]
+
+    ollama_url: str
+    ollama_model: str
+    ai_min_score: int
+    ai_num_ctx: int
+    ai_num_predict: int
+    ai_timeout: float
+    ai_retries: int
+    ai_keep_alive: str
+    ai_detail_recheck: bool
+    ai_max_candidates: int
+    prefilter_enabled: bool
+
+    fetch_details: bool
+    detail_min_score: int
+
+    report_dir: Path
+    report_top_n: int
+    open_report: bool
+
+    telegram_enabled: bool
+    telegram_bot_token: str
+    telegram_chat_id: str
+    telegram_min_score: int
+    telegram_top_n: int
+
+    schedule_interval_minutes: int
+    lookback_days: int
+    log_retention_days: int
+
+    data_dir: Path
+    logs_dir: Path
+    db_path: Path
+    criteria_path: Path
+
+    @classmethod
+    def load(cls, env_path: str | Path | None = None) -> "Config":
+        env_file = Path(env_path) if env_path else ROOT / "config.env"
+        load_dotenv(env_file, override=False)
+
+        data_dir = _path(os.getenv("DATA_DIR"), ROOT / "data")
+        logs_dir = _path(os.getenv("LOGS_DIR"), ROOT / "logs")
+        report_dir = _path(os.getenv("REPORT_DIR"), ROOT / "reports")
+
+        return cls(
+            root=ROOT,
+            base_url=os.getenv("GOSZAKUPKI_BASE_URL", "https://goszakupki.by").rstrip("/"),
+            request_delay=_float(os.getenv("REQUEST_DELAY_SECONDS"), 1.0),
+            request_timeout=_float(os.getenv("REQUEST_TIMEOUT_SECONDS"), 40.0),
+            max_retries=_int(os.getenv("MAX_RETRIES"), 3),
+            max_pages_per_query=_int(os.getenv("MAX_PAGES_PER_QUERY"), 300),
+            max_pages_per_keyword=_int(os.getenv("MAX_PAGES_PER_KEYWORD"), 10),
+            vitebsk_region_id=_int(os.getenv("VITEBSK_REGION_ID"), 2),
+            extra_keywords=_list(os.getenv("EXTRA_KEYWORDS")),
+            positive_keywords=_list(os.getenv("POSITIVE_KEYWORDS")),
+            negative_keywords=_list(os.getenv("NEGATIVE_KEYWORDS")),
+            skip_status_keywords=_list(os.getenv("SKIP_STATUS_KEYWORDS")),
+            ollama_url=os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/"),
+            ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b").strip(),
+            ai_min_score=_int(os.getenv("AI_MIN_SCORE"), 6),
+            ai_num_ctx=_int(os.getenv("AI_NUM_CTX"), 8192),
+            ai_num_predict=_int(os.getenv("AI_NUM_PREDICT"), 400),
+            ai_timeout=_float(os.getenv("AI_TIMEOUT_SECONDS"), 300.0),
+            ai_retries=_int(os.getenv("AI_RETRIES"), 2),
+            ai_keep_alive=os.getenv("AI_KEEP_ALIVE", "10m").strip(),
+            ai_detail_recheck=_bool(os.getenv("AI_DETAIL_RECHECK"), False),
+            ai_max_candidates=_int(os.getenv("AI_MAX_CANDIDATES"), 0),
+            prefilter_enabled=_bool(os.getenv("PREFILTER_ENABLED"), True),
+            fetch_details=_bool(os.getenv("FETCH_DETAILS"), True),
+            detail_min_score=_int(os.getenv("DETAIL_MIN_SCORE"), 6),
+            report_dir=report_dir,
+            report_top_n=_int(os.getenv("REPORT_TOP_N"), 50),
+            open_report=_bool(os.getenv("OPEN_REPORT"), False),
+            telegram_enabled=_bool(os.getenv("TELEGRAM_ENABLED"), False),
+            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+            telegram_min_score=_int(os.getenv("TELEGRAM_MIN_SCORE"), 7),
+            telegram_top_n=_int(os.getenv("TELEGRAM_TOP_N"), 20),
+            schedule_interval_minutes=_int(os.getenv("SCHEDULE_INTERVAL_MINUTES"), 240),
+            lookback_days=_int(os.getenv("LOOKBACK_DAYS"), 2),
+            log_retention_days=_int(os.getenv("LOG_RETENTION_DAYS"), 30),
+            data_dir=data_dir,
+            logs_dir=logs_dir,
+            db_path=_path(os.getenv("DB_PATH"), data_dir / "tender_bot.sqlite3"),
+            criteria_path=_path(os.getenv("CRITERIA_PATH"), ROOT / "criteria.txt"),
+        )
+
+    def validate(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.report_dir.mkdir(parents=True, exist_ok=True)
+        if not self.criteria_path.exists():
+            raise FileNotFoundError(f"Не найден файл критериев: {self.criteria_path}")
+        if not self.criteria_path.read_text(encoding="utf-8").strip():
+            raise ValueError(f"Файл критериев пуст: {self.criteria_path}")
+        if self.telegram_enabled and (not self.telegram_bot_token or not self.telegram_chat_id):
+            raise ValueError(
+                "TELEGRAM_ENABLED=true, но не заданы TELEGRAM_BOT_TOKEN и/или TELEGRAM_CHAT_ID"
+            )
+        if self.schedule_interval_minutes < 1:
+            raise ValueError("SCHEDULE_INTERVAL_MINUTES должен быть >= 1")
+        if self.lookback_days < 0:
+            raise ValueError("LOOKBACK_DAYS должен быть >= 0")
+        if self.max_pages_per_query < 1:
+            raise ValueError("MAX_PAGES_PER_QUERY должен быть >= 1")
+        if self.max_pages_per_keyword < 1:
+            raise ValueError("MAX_PAGES_PER_KEYWORD должен быть >= 1")
+        if self.report_top_n < 1:
+            raise ValueError("REPORT_TOP_N должен быть >= 1")
+        if self.ai_max_candidates < 0:
+            raise ValueError("AI_MAX_CANDIDATES должен быть >= 0")
+        if not 0 <= self.ai_min_score <= 10:
+            raise ValueError("AI_MIN_SCORE должен быть от 0 до 10")
+        if not 0 <= self.detail_min_score <= 10:
+            raise ValueError("DETAIL_MIN_SCORE должен быть от 0 до 10")
+        if not 0 <= self.telegram_min_score <= 10:
+            raise ValueError("TELEGRAM_MIN_SCORE должен быть от 0 до 10")
+        if self.request_delay < 0:
+            raise ValueError("REQUEST_DELAY_SECONDS должен быть >= 0")
+        if self.max_retries < 1:
+            raise ValueError("MAX_RETRIES должен быть >= 1")
+        if self.ai_retries < 1:
+            raise ValueError("AI_RETRIES должен быть >= 1")
+
+    @property
+    def criteria_text(self) -> str:
+        return self.criteria_path.read_text(encoding="utf-8").strip()

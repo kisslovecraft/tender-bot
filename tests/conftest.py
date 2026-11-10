@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from tender_bot.config import Config
+
+
+def build_config(tmp_path: Path, **overrides) -> Config:
+    """Build a deterministic config that does not depend on config.env."""
+    root = tmp_path
+    criteria = root / "criteria.txt"
+    criteria.write_text("Тестовые критерии компании.", encoding="utf-8")
+
+    config = Config(
+        root=root,
+        base_url="https://goszakupki.by",
+        request_delay=0.0,
+        request_timeout=5.0,
+        max_retries=1,
+        max_pages_per_query=2,
+        max_pages_per_keyword=1,
+        vitebsk_region_id=2,
+        extra_keywords=("песок", "щебень"),
+        positive_keywords=("пес", "щеб", "грави", "экскаватор"),
+        negative_keywords=("продукт", "ремонт принтер", "медикамент"),
+        skip_status_keywords=("отмен", "завершен"),
+        ollama_url="http://localhost:11434",
+        ollama_model="qwen2.5:7b",
+        ai_min_score=6,
+        ai_num_ctx=8192,
+        ai_num_predict=400,
+        ai_timeout=30.0,
+        ai_retries=1,
+        ai_keep_alive="10m",
+        ai_detail_recheck=False,
+        ai_max_candidates=0,
+        prefilter_enabled=True,
+        fetch_details=True,
+        detail_min_score=6,
+        report_dir=root / "reports",
+        report_top_n=50,
+        open_report=False,
+        telegram_enabled=False,
+        telegram_bot_token="",
+        telegram_chat_id="",
+        telegram_min_score=7,
+        telegram_top_n=20,
+        schedule_interval_minutes=240,
+        lookback_days=2,
+        log_retention_days=30,
+        data_dir=root / "data",
+        logs_dir=root / "logs",
+        db_path=root / "data" / "test.sqlite3",
+        criteria_path=criteria,
+    )
+    return replace(config, **overrides)
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Config:
+    return build_config(tmp_path)

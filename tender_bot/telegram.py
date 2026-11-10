@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import html
+import logging
+import time
+
+import requests
+
+from .models import TenderResult
+from .textutils import truncate
+
+log = logging.getLogger(__name__)
+
+
+class TelegramError(RuntimeError):
+    pass
+
+
+def _escape(value: object) -> str:
+    return html.escape(str(value or ""), quote=True)
+
+
+class TelegramNotifier:
+    def __init__(self, token: str, chat_id: str, timeout: float = 30.0):
+        self.token = token
+        self.chat_id = chat_id
+        self.timeout = timeout
+        self.base_url = f"https://api.telegram.org/bot{token}"
+        self.session = requests.Session()
+
+    def get_me(self) -> dict:
+        try:
+            response = self.session.get(self.base_url + "/getMe", timeout=self.timeout)
+            data = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise TelegramError(f"Telegram недоступен: {exc}") from exc
+        if not data.get("ok"):
+            raise TelegramError(f"Telegram getMe: {data.get('description', 'неизвестная ошибка')}")
+        return data.get("result", {})
+
+    def send_message(self, text: str) -> None:
+        payload = {
+            "chat_id": self.chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        last_error = ""
+        for attempt in range(1, 4):
+            try:
+                response = self.session.post(
+                    self.base_url + "/sendMessage",
+                    json=payload,
+                    timeout=self.timeout,
+                )
+                data = response.json()
+            except (requests.RequestException, ValueError) as exc:
+                last_error = str(exc)
+                log.warning("Ошибка отправки в Telegram (попытка %d/3): %s", attempt, exc)
+                time.sleep(min(5, attempt * 2))
+                continue
+
+            if response.status_code == 429:
+                retry_after = 5
+                try:
+                    retry_after = int(data.get("parameters", {}).get("retry_after", 5))
+                except (TypeError, ValueError):
+                    pass
+                log.warning("Telegram 429, пауза %d с", retry_after)
+                time.sleep(max(1, retry_after))
+                continue
+
+            if not data.get("ok"):
+                last_error = str(data.get("description", "неизвестная ошибка"))
+                log.warning("Telegram отклонил сообщение: %s", last_error)
+                if response.status_code >= 500:
+                    time.sleep(min(5, attempt * 2))
+                    continue
+                break
+
+            return
+
+        raise TelegramError(f"не удалось отправить сообщение: {last_error}")
+
+    def _format_result(self, result: TenderResult) -> str:
+        tender = result.tender
+        analysis = result.analysis
+        title = _escape(truncate(tender.title or tender.external_id, 180))
+        url = _escape(tender.url)
+        customer = _escape(truncate(tender.customer, 180))
+        price = _escape(tender.display_price)
+        deadline = _escape(tender.deadline)
+        category = _escape(truncate(analysis.category, 100))
+        reason = _escape(truncate(analysis.reason, 350))
+
+        lines = [f'🎯 <b>{analysis.score}/10</b> — <a href="{url}">{title}</a>', ""]
+        if customer:
+            lines.append(f"🏢 <b>Заказчик:</b> {customer}")
+        if price:
+            lines.append(f"💰 <b>Цена:</b> {price}")
+        if deadline:
+            lines.append(f"⏳ <b>Срок:</b> {deadline}")
+        if category:
+            lines.append(f"📂 <b>Категория:</b> {category}")
+        if reason:
+            lines.append(f"💬 <b>Почему:</b> {reason}")
+        lines.append(f'🔗 <a href="{url}">Открыть тендер</a>')
+        return "\n".join(lines)
+
+    def send_results(self, results: list[TenderResult]) -> list[TenderResult]:
+        sent: list[TenderResult] = []
+        for result in results:
+            try:
+                self.send_message(self._format_result(result))
+                sent.append(result)
+                log.info(
+                    "Telegram: отправлен %s (%d/10) %s",
+                    result.tender.external_id,
+                    result.analysis.score,
+                    result.tender.title[:80],
+                )
+            except TelegramError as exc:
+                log.error(
+                    "Telegram: не удалось отправить %s: %s",
+                    result.tender.external_id,
+                    exc,
+                )
+            time.sleep(0.7)
+        return sent
+
+    def close(self) -> None:
+        self.session.close()

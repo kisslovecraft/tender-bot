@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def clean_text(value: str | None) -> str:
+    """Collapse whitespace and remove non-breaking spaces."""
+    if not value:
+        return ""
+    text = str(value).replace("\u00a0", " ").replace("\u202f", " ")
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def normalize_text(value: str | None) -> str:
+    """Lowercase text and unify common Russian characters for matching."""
+    return clean_text(value).lower().replace("ё", "е")
+
+
+def contains_any(text: str | None, keywords: tuple[str, ...] | list[str]) -> list[str]:
+    """Return keywords that occur in the text (case/ё insensitive)."""
+    haystack = normalize_text(text)
+    hits: list[str] = []
+    for keyword in keywords:
+        needle = normalize_text(keyword)
+        if needle and needle in haystack:
+            hits.append(keyword)
+    return hits
+
+
+def parse_price(value: str | None) -> float | None:
+    """Parse prices like '1 135 363.37 BYN' or '3 960,88 BYN'."""
+    if not value:
+        return None
+    text = normalize_text(value)
+    if text in {"-", "—", "–", "нет", "не указана", "не указано"}:
+        return None
+    text = text.replace("byn", " ")
+    text = text.replace("бел. руб.", " ").replace("бел.руб.", " ")
+    text = text.replace("руб.", " ").replace("руб", " ")
+    text = re.sub(r"[^\d,.\-]", "", text)
+    if not text:
+        return None
+    text = text.replace(",", ".")
+    if text.count(".") > 1:
+        parts = text.split(".")
+        text = "".join(parts[:-1]) + "." + parts[-1]
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def format_price(value: float | None, raw: str = "") -> str:
+    if value is None:
+        return clean_text(raw) or "—"
+    formatted = f"{value:,.2f}".replace(",", " ").replace(".", ",")
+    return f"{formatted} BYN"
+
+
+def parse_date(value: str | None) -> date | None:
+    """Parse dd.mm.yyyy (the site format) or ISO yyyy-mm-dd."""
+    text = clean_text(value)
+    if not text:
+        return None
+    match = re.search(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+    if match:
+        try:
+            return date(int(match.group(3)), int(match.group(2)), int(match.group(1)))
+        except ValueError:
+            return None
+    match = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
+def is_expired(deadline: str | None, today: date | None = None) -> bool:
+    parsed = parse_date(deadline)
+    if parsed is None:
+        return False
+    return parsed < (today or date.today())
+
+
+def format_date_ru(value: date | None) -> str:
+    return value.strftime("%d.%m.%Y") if value else ""
+
+
+def truncate(value: str | None, limit: int) -> str:
+    text = clean_text(value)
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")

@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Iterable
+
+from .models import Analysis, Tender
+from .textutils import now_iso
+
+log = logging.getLogger(__name__)
+
+CREATE_TABLE = """
+CREATE TABLE IF NOT EXISTS tenders (
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    number TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    customer TEXT NOT NULL DEFAULT '',
+    procedure TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    deadline TEXT NOT NULL DEFAULT '',
+    price_raw TEXT NOT NULL DEFAULT '',
+    price_byn REAL,
+    region TEXT NOT NULL DEFAULT '',
+    industry TEXT NOT NULL DEFAULT '',
+    published TEXT NOT NULL DEFAULT '',
+    delivery_place TEXT NOT NULL DEFAULT '',
+    okrb TEXT NOT NULL DEFAULT '',
+    detail_loaded INTEGER NOT NULL DEFAULT 0,
+    detail_rechecked INTEGER NOT NULL DEFAULT 0,
+    lots_json TEXT NOT NULL DEFAULT '[]',
+    documents_json TEXT NOT NULL DEFAULT '[]',
+    detail_text TEXT NOT NULL DEFAULT '',
+    search_query TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    ai_score INTEGER,
+    ai_relevant INTEGER,
+    ai_category TEXT NOT NULL DEFAULT '',
+    ai_reason TEXT NOT NULL DEFAULT '',
+    ai_signals_json TEXT NOT NULL DEFAULT '[]',
+    ai_model TEXT NOT NULL DEFAULT '',
+    ai_error TEXT NOT NULL DEFAULT '',
+    ai_attempts INTEGER NOT NULL DEFAULT 0,
+    analyzed_at TEXT,
+    notified_at TEXT,
+    PRIMARY KEY (source, external_id)
+);
+"""
+
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_tenders_analyzed ON tenders(analyzed_at);
+CREATE INDEX IF NOT EXISTS idx_tenders_score ON tenders(ai_score);
+CREATE INDEX IF NOT EXISTS idx_tenders_notified ON tenders(notified_at);
+CREATE INDEX IF NOT EXISTS idx_tenders_last_seen ON tenders(last_seen_at);
+"""
+
+REQUIRED_COLUMNS: dict[str, str] = {
+    "number": "TEXT NOT NULL DEFAULT ''",
+    "customer": "TEXT NOT NULL DEFAULT ''",
+    "procedure": "TEXT NOT NULL DEFAULT ''",
+    "status": "TEXT NOT NULL DEFAULT ''",
+    "deadline": "TEXT NOT NULL DEFAULT ''",
+    "price_raw": "TEXT NOT NULL DEFAULT ''",
+    "price_byn": "REAL",
+    "region": "TEXT NOT NULL DEFAULT ''",
+    "industry": "TEXT NOT NULL DEFAULT ''",
+    "published": "TEXT NOT NULL DEFAULT ''",
+    "delivery_place": "TEXT NOT NULL DEFAULT ''",
+    "okrb": "TEXT NOT NULL DEFAULT ''",
+    "detail_loaded": "INTEGER NOT NULL DEFAULT 0",
+    "detail_rechecked": "INTEGER NOT NULL DEFAULT 0",
+    "lots_json": "TEXT NOT NULL DEFAULT '[]'",
+    "documents_json": "TEXT NOT NULL DEFAULT '[]'",
+    "detail_text": "TEXT NOT NULL DEFAULT ''",
+    "search_query": "TEXT NOT NULL DEFAULT ''",
+    "first_seen_at": "TEXT NOT NULL DEFAULT ''",
+    "last_seen_at": "TEXT NOT NULL DEFAULT ''",
+    "ai_score": "INTEGER",
+    "ai_relevant": "INTEGER",
+    "ai_category": "TEXT NOT NULL DEFAULT ''",
+    "ai_reason": "TEXT NOT NULL DEFAULT ''",
+    "ai_signals_json": "TEXT NOT NULL DEFAULT '[]'",
+    "ai_model": "TEXT NOT NULL DEFAULT ''",
+    "ai_error": "TEXT NOT NULL DEFAULT ''",
+    "ai_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "analyzed_at": "TEXT",
+    "notified_at": "TEXT",
+}
+
+
+def _load_json(value: str | None, default):
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._conn: sqlite3.Connection | None = None
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(self.path, timeout=30)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        return self._conn
+
+    def init(self) -> None:
+        self.conn.executescript(CREATE_TABLE)
+        self._ensure_columns()
+        self.conn.executescript(INDEXES)
+        self.conn.commit()
+
+    def _ensure_columns(self) -> None:
+        existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(tenders)")}
+        for name, declaration in REQUIRED_COLUMNS.items():
+            if name not in existing:
+                log.info("Добавляю отсутствующую колонку БД: %s", name)
+                self.conn.execute(f"ALTER TABLE tenders ADD COLUMN {name} {declaration}")
+        self.conn.commit()
+
+    def upsert_tender(self, tender: Tender) -> Tender:
+        now = now_iso()
+        row = self.conn.execute(
+            "SELECT first_seen_at FROM tenders WHERE source = ? AND external_id = ?",
+            (tender.source, tender.external_id),
+        ).fetchone()
+        first_seen = row["first_seen_at"] if row and row["first_seen_at"] else now
+
+        self.conn.execute(
+            """
+            INSERT INTO tenders (
+                source, external_id, number, url, title, customer, procedure,
+                status, deadline, price_raw, price_byn, region, industry,
+                published, delivery_place, okrb, search_query,
+                first_seen_at, last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source, external_id) DO UPDATE SET
+                number = excluded.number,
+                url = excluded.url,
+                title = CASE
+                    WHEN tenders.detail_loaded = 1 THEN tenders.title
+                    ELSE COALESCE(NULLIF(excluded.title, ''), tenders.title)
+                END,
+                customer = CASE
+                    WHEN tenders.detail_loaded = 1 THEN tenders.customer
+                    ELSE COALESCE(NULLIF(excluded.customer, ''), tenders.customer)
+                END,
+                procedure = CASE
+                    WHEN tenders.detail_loaded = 1 THEN tenders.procedure
+                    ELSE COALESCE(NULLIF(excluded.procedure, ''), tenders.procedure)
+                END,
+                status = COALESCE(NULLIF(excluded.status, ''), tenders.status),
+                deadline = COALESCE(NULLIF(excluded.deadline, ''), tenders.deadline),
+                price_raw = CASE
+                    WHEN tenders.detail_loaded = 1 THEN tenders.price_raw
+                    ELSE COALESCE(NULLIF(excluded.price_raw, ''), tenders.price_raw)
+                END,
+                price_byn = CASE
+                    WHEN tenders.detail_loaded = 1 THEN tenders.price_byn
+                    ELSE COALESCE(excluded.price_byn, tenders.price_byn)
+                END,
+                region = COALESCE(NULLIF(excluded.region, ''), tenders.region),
+                industry = COALESCE(NULLIF(excluded.industry, ''), tenders.industry),
+                published = COALESCE(NULLIF(excluded.published, ''), tenders.published),
+                delivery_place = COALESCE(NULLIF(excluded.delivery_place, ''), tenders.delivery_place),
+                okrb = COALESCE(NULLIF(excluded.okrb, ''), tenders.okrb),
+                search_query = COALESCE(NULLIF(excluded.search_query, ''), tenders.search_query),
+                last_seen_at = excluded.last_seen_at
+            """,
+            (
+                tender.source,
+                tender.external_id,
+                tender.number,
+                tender.url,
+                tender.title,
+                tender.customer,
+                tender.procedure,
+                tender.status,
+                tender.deadline,
+                tender.price_raw,
+                tender.price_byn,
+                tender.region,
+                tender.industry,
+                tender.published,
+                tender.delivery_place,
+                tender.okrb,
+                tender.search_query,
+                first_seen,
+                now,
+            ),
+        )
+        self.conn.commit()
+        stored = self.get_tender(tender.source, tender.external_id)
+        return stored or tender
+
+    def get_tender(self, source: str, external_id: str) -> Tender | None:
+        row = self.conn.execute(
+            "SELECT * FROM tenders WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        return self._row_to_tender(row) if row else None
+
+    def _row_to_tender(self, row: sqlite3.Row) -> Tender:
+        return Tender(
+            source=row["source"],
+            external_id=row["external_id"],
+            number=row["number"] or "",
+            url=row["url"] or "",
+            title=row["title"] or "",
+            customer=row["customer"] or "",
+            procedure=row["procedure"] or "",
+            status=row["status"] or "",
+            deadline=row["deadline"] or "",
+            price_raw=row["price_raw"] or "",
+            price_byn=row["price_byn"],
+            region=row["region"] or "",
+            industry=row["industry"] or "",
+            published=row["published"] or "",
+            delivery_place=row["delivery_place"] or "",
+            okrb=row["okrb"] or "",
+            detail_loaded=bool(row["detail_loaded"]),
+            detail_rechecked=bool(row["detail_rechecked"]),
+            lots=_load_json(row["lots_json"], []),
+            documents=_load_json(row["documents_json"], []),
+            detail_text=row["detail_text"] or "",
+            search_query=row["search_query"] or "",
+            first_seen_at=row["first_seen_at"] or "",
+            last_seen_at=row["last_seen_at"] or "",
+        )
+
+    def save_detail(self, tender: Tender) -> None:
+        self.conn.execute(
+            """
+            UPDATE tenders SET
+                title = COALESCE(NULLIF(?, ''), title),
+                customer = COALESCE(NULLIF(?, ''), customer),
+                procedure = COALESCE(NULLIF(?, ''), procedure),
+                status = COALESCE(NULLIF(?, ''), status),
+                deadline = COALESCE(NULLIF(?, ''), deadline),
+                price_raw = COALESCE(NULLIF(?, ''), price_raw),
+                price_byn = COALESCE(?, price_byn),
+                region = COALESCE(NULLIF(?, ''), region),
+                industry = COALESCE(NULLIF(?, ''), industry),
+                published = COALESCE(NULLIF(?, ''), published),
+                delivery_place = COALESCE(NULLIF(?, ''), delivery_place),
+                okrb = COALESCE(NULLIF(?, ''), okrb),
+                detail_loaded = CASE WHEN ? THEN 1 ELSE detail_loaded END,
+                detail_rechecked = CASE WHEN ? THEN 1 ELSE detail_rechecked END,
+                lots_json = ?,
+                documents_json = ?,
+                detail_text = ?
+            WHERE source = ? AND external_id = ?
+            """,
+            (
+                tender.title,
+                tender.customer,
+                tender.procedure,
+                tender.status,
+                tender.deadline,
+                tender.price_raw,
+                tender.price_byn,
+                tender.region,
+                tender.industry,
+                tender.published,
+                tender.delivery_place,
+                tender.okrb,
+                1 if tender.detail_loaded else 0,
+                1 if tender.detail_rechecked else 0,
+                json.dumps(tender.lots, ensure_ascii=False),
+                json.dumps(tender.documents, ensure_ascii=False),
+                tender.detail_text,
+                tender.source,
+                tender.external_id,
+            ),
+        )
+        self.conn.commit()
+
+    def save_analysis(self, tender: Tender, analysis: Analysis) -> None:
+        analyzed_at = analysis.analyzed_at or now_iso()
+        params = (
+            analysis.score,
+            1 if analysis.relevant else 0,
+            analysis.category,
+            analysis.reason,
+            json.dumps(analysis.signals, ensure_ascii=False),
+            analysis.model,
+            analysis.error,
+            analyzed_at,
+            tender.source,
+            tender.external_id,
+        )
+        cursor = self.conn.execute(
+            """
+            UPDATE tenders SET
+                ai_score = ?,
+                ai_relevant = ?,
+                ai_category = ?,
+                ai_reason = ?,
+                ai_signals_json = ?,
+                ai_model = ?,
+                ai_error = ?,
+                ai_attempts = ai_attempts + 1,
+                analyzed_at = ?
+            WHERE source = ? AND external_id = ?
+            """,
+            params,
+        )
+        if cursor.rowcount == 0:
+            self.upsert_tender(tender)
+            self.conn.execute(
+                """
+                UPDATE tenders SET
+                    ai_score = ?,
+                    ai_relevant = ?,
+                    ai_category = ?,
+                    ai_reason = ?,
+                    ai_signals_json = ?,
+                    ai_model = ?,
+                    ai_error = ?,
+                    ai_attempts = ai_attempts + 1,
+                    analyzed_at = ?
+                WHERE source = ? AND external_id = ?
+                """,
+                params,
+            )
+        self.conn.commit()
+
+    def get_analysis(self, source: str, external_id: str) -> Analysis | None:
+        row = self.conn.execute(
+            """
+            SELECT ai_score, ai_relevant, ai_category, ai_reason, ai_signals_json,
+                   ai_model, ai_error, ai_attempts, analyzed_at
+            FROM tenders WHERE source = ? AND external_id = ?
+            """,
+            (source, external_id),
+        ).fetchone()
+        if not row or not row["analyzed_at"]:
+            return None
+        return Analysis(
+            score=row["ai_score"] or 0,
+            relevant=bool(row["ai_relevant"]),
+            category=row["ai_category"] or "",
+            reason=row["ai_reason"] or "",
+            signals=_load_json(row["ai_signals_json"], []),
+            model=row["ai_model"] or "",
+            error=row["ai_error"] or "",
+            analyzed_at=row["analyzed_at"] or "",
+            attempts=row["ai_attempts"] or 0,
+        )
+
+    def needs_analysis(self, source: str, external_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT ai_score, ai_error, ai_attempts, analyzed_at FROM tenders "
+            "WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        if row is None or not row["analyzed_at"]:
+            return True
+        if row["ai_score"] is None and not row["ai_error"]:
+            return True
+        if row["ai_error"] and (row["ai_attempts"] or 0) < 3:
+            return True
+        return False
+
+    def is_notified(self, source: str, external_id: str) -> bool:
+        row = self.conn.execute(
+            "SELECT notified_at FROM tenders WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        return bool(row and row["notified_at"])
+
+    def mark_notified(self, tenders: Iterable[Tender]) -> None:
+        now = now_iso()
+        rows = [(now, tender.source, tender.external_id) for tender in tenders]
+        if not rows:
+            return
+        self.conn.executemany(
+            "UPDATE tenders SET notified_at = ? WHERE source = ? AND external_id = ?",
+            rows,
+        )
+        self.conn.commit()
+
+    def get_stats(self) -> dict[str, int | str | None]:
+        def scalar(sql: str, params: tuple = ()):
+            row = self.conn.execute(sql, params).fetchone()
+            return row[0] if row else 0
+
+        return {
+            "total": scalar("SELECT COUNT(*) FROM tenders"),
+            "analyzed": scalar("SELECT COUNT(*) FROM tenders WHERE analyzed_at IS NOT NULL"),
+            "high_score": scalar("SELECT COUNT(*) FROM tenders WHERE ai_score >= 6"),
+            "notified": scalar("SELECT COUNT(*) FROM tenders WHERE notified_at IS NOT NULL"),
+            "errors": scalar("SELECT COUNT(*) FROM tenders WHERE ai_error != ''"),
+            "last_analyzed_at": scalar("SELECT MAX(analyzed_at) FROM tenders"),
+        }
+
+    def cleanup(self, retention_days: int = 30) -> int:
+        cutoff = (datetime.now() - timedelta(days=max(1, retention_days))).isoformat(timespec="seconds")
+        cursor = self.conn.execute(
+            "DELETE FROM tenders WHERE last_seen_at < ? AND (ai_score IS NULL OR ai_score < 6)",
+            (cutoff,),
+        )
+        self.conn.commit()
+        return cursor.rowcount
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    def __enter__(self) -> "Database":
+        self.init()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
