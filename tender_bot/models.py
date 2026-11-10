@@ -71,6 +71,8 @@ class Analysis:
     reason: str = ""
     signals: list[str] = field(default_factory=list)
     model: str = ""
+    criteria_hash: str = ""
+    guardrails_version: str = ""
     error: str = ""
     analyzed_at: str = ""
     attempts: int = 0

@@ -44,6 +44,7 @@ class HealthStatus:
     last_collected: int | None = None
     last_pages: int | None = None
     last_listing_total: int | None = None
+    last_listing_collected: int | None = None
     last_ai_analyzed: int | None = None
     last_ai_failed: int | None = None
     active_incidents: list[str] = field(default_factory=list)
@@ -56,6 +57,7 @@ class HealthStatus:
             "last_collected": self.last_collected,
             "last_pages": self.last_pages,
             "last_listing_total": self.last_listing_total,
+            "last_listing_collected": self.last_listing_collected,
             "last_ai_analyzed": self.last_ai_analyzed,
             "last_ai_failed": self.last_ai_failed,
             "active_incidents": self.active_incidents,
@@ -141,6 +143,7 @@ class HealthMonitor:
         collected: int,
         pages: int,
         listing_total: int | None,
+        listing_collected: int | None = None,
         analyzed: int,
         failed: int,
         now: datetime | None = None,
@@ -154,6 +157,10 @@ class HealthMonitor:
             self.db.delete_state("last_listing_total")
         else:
             self.db.set_state("last_listing_total", str(listing_total))
+        if listing_collected is None:
+            self.db.delete_state("last_listing_collected")
+        else:
+            self.db.set_state("last_listing_collected", str(listing_collected))
         self.db.set_state("last_ai_analyzed", str(analyzed))
         self.db.set_state("last_ai_failed", str(failed))
         self.db.delete_state(HEARTBEAT_WARNED_KEY)
@@ -219,6 +226,9 @@ class HealthMonitor:
         collected: int,
         pages: int,
         listing_total: int | None = None,
+        *,
+        listing_collected: int | None = None,
+        truncated: bool = False,
     ) -> bool:
         if collected <= 0:
             return False
@@ -231,12 +241,21 @@ class HealthMonitor:
             reasons.append(f"собрано {collected} против {baseline} в прошлый раз")
         if baseline_pages >= 5 and pages < baseline_pages * ratio:
             reasons.append(f"страниц {pages} против {baseline_pages} в прошлый раз")
-        if (
+        comparison_collected = (
+            collected if listing_collected is None else listing_collected
+        )
+        if truncated:
+            log.info(
+                "Сбор урезан лимитом страниц, сравнение с total сайта не выполняется"
+            )
+        elif (
             listing_total is not None
             and listing_total >= min_baseline
-            and collected < listing_total * ratio
+            and comparison_collected < listing_total * ratio
         ):
-            reasons.append(f"сайт сообщает {listing_total}, собрано {collected}")
+            reasons.append(
+                f"сайт сообщает {listing_total}, собрано {comparison_collected}"
+            )
         if not reasons:
             self.resolve("listing_drop")
             return False
@@ -264,6 +283,9 @@ class HealthMonitor:
             last_collected=_int_or_none(self.db.get_state("last_collected")),
             last_pages=_int_or_none(self.db.get_state("last_pages")),
             last_listing_total=_int_or_none(self.db.get_state("last_listing_total")),
+            last_listing_collected=_int_or_none(
+                self.db.get_state("last_listing_collected")
+            ),
             last_ai_analyzed=_int_or_none(self.db.get_state("last_ai_analyzed")),
             last_ai_failed=_int_or_none(self.db.get_state("last_ai_failed")),
             active_incidents=self.active_incidents(),
@@ -290,10 +312,16 @@ def format_status(status: HealthStatus, config: Config, status_path: Path | None
         lines.append("Последний успешный цикл: нет данных")
 
     if status.last_collected is not None:
+        listing_collected = (
+            f", собрано по запросу: {status.last_listing_collected}"
+            if status.last_listing_collected is not None
+            else ""
+        )
         lines.append(
             f"Последний сбор: {status.last_collected} тендеров, "
             f"{status.last_pages if status.last_pages is not None else '?'} страниц, "
             f"сайт сообщил: {status.last_listing_total if status.last_listing_total is not None else '?'}"
+            f"{listing_collected}"
         )
     if status.last_ai_analyzed is not None:
         analyzed = status.last_ai_analyzed

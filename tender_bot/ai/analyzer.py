@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 
@@ -11,6 +12,10 @@ from .prompts import build_system_prompt, build_user_prompt
 
 log = logging.getLogger(__name__)
 
+# Bump this whenever the deterministic guardrails below change. Analyses store
+# the version so the service can re-evaluate tenders automatically after a fix.
+GUARDRAILS_VERSION = "2"
+
 OTHER_REGION_MARKERS = (
     "минск",
     "гомель",
@@ -21,10 +26,10 @@ OTHER_REGION_MARKERS = (
 )
 RAILWAY_STRONG_PATTERNS = (
     re.compile(r"(?<![а-яa-z])рельс"),
-    re.compile(r"шпал(?!ер)"),
-    re.compile(r"стрелочн"),
-    re.compile(r"верхнее строение"),
-    re.compile(r"верхнего строения"),
+    re.compile(r"(?<![а-яa-z])шпал(?!ер)"),
+    re.compile(r"(?<![а-яa-z])стрелочн"),
+    re.compile(r"(?<![а-яa-z])верхнее строение(?![а-яa-z])"),
+    re.compile(r"(?<![а-яa-z])верхнего строения(?![а-яa-z])"),
 )
 NON_RAILWAY_RAIL_MARKERS = (
     "интерактивн",
@@ -44,23 +49,25 @@ RAILWAY_CONTEXT_KEYWORDS = (
 )
 RAILWAY_GENERIC = "железнодорож"
 RAILWAY_TOKEN = re.compile(r"(?<![а-яa-z])жд(?![а-яa-z])")
-EQUIPMENT_PATTERNS = (
-    re.compile(r"погрузчик"),
-    re.compile(r"экскаватор"),
-    re.compile(r"самосвал"),
-    re.compile(r"автомобил(?!ьн)"),
-    re.compile(r"автобус(?!н)"),
-    re.compile(r"кран"),
-    re.compile(r"манипулятор"),
-    re.compile(r"бетоносмеситель"),
-    re.compile(r"миксер"),
-    re.compile(r"прицеп"),
+_EQUIPMENT_WORDS = (
+    r"(?:авто)?погрузчик",
+    r"экскаватор",
+    r"(?:авто)?самосвал",
+    r"автомобил(?!ьн)",
+    r"автобус(?!н)",
+    r"(?:авто)?кран",
+    r"(?:авто)?манипулятор",
+    r"(?:авто)?бетоносмеситель",
+    r"миксер",
+    r"прицеп",
+)
+EQUIPMENT_PATTERNS = tuple(
+    re.compile(rf"(?<![а-яa-z]){word}") for word in _EQUIPMENT_WORDS
 )
 REPAIR_EQUIPMENT_RE = re.compile(
     r"(?:ремонт|обслуживан|диагностик)[а-яa-z]*\s+"
     r"(?:[а-яa-z-]+\s+)?"
-    r"(?:погрузчик|экскаватор|самосвал|автомобил(?!ьн)|автобус(?!н)|кран|"
-    r"манипулятор|бетоносмеситель|миксер|прицеп)"
+    rf"(?<![а-яa-z])(?:{'|'.join(_EQUIPMENT_WORDS)})"
 )
 RENTAL_WORDS = ("услуг", "наём", "наем")
 BULK_WORDS = ("пес", "щеб", "грави", "пгс", "грунт", "керамз", "отсев", "инертн", "сыпуч")
@@ -90,6 +97,10 @@ NON_PROFILE_MARKERS = (
     "обследования фундаментов",
     "экспертиза",
     "экспертизы",
+)
+NON_PROFILE_PATTERNS = tuple(
+    re.compile(rf"(?<![а-яa-z]){re.escape(marker)}")
+    for marker in NON_PROFILE_MARKERS
 )
 PASSENGER_MARKERS = (
     "пассажир",
@@ -123,6 +134,9 @@ CARGO_MARKERS = (
     "оборудован",
     "товар",
 )
+# TEMPORARY: the 7B model phrases mismatches inconsistently. This list is a
+# stop-gap until the labeled goldset baseline is evaluated; revisit it then.
+# Do not extend it without evidence from the goldset.
 MISMATCH_REASON_MARKERS = (
     "не соответствует профилю",
     "не соответствуют профилю",
@@ -147,6 +161,16 @@ GEOGRAPHY_PENALTY_MARKERS = (
     "гродн",
     "брест",
 )
+
+
+def compute_criteria_hash(criteria: str) -> str:
+    """Return a stable SHA-256 hash of the criteria text.
+
+    Line endings and leading/trailing whitespace are normalized so the same
+    criteria file produces the same hash on Windows and Linux.
+    """
+    normalized = criteria.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def _region_status(tender: Tender) -> str:
@@ -221,7 +245,7 @@ def _is_equipment_purchase(tender: Tender) -> bool:
 def _is_non_profile_service(tender: Tender) -> bool:
     """Detect supervision, design, survey and similar services."""
     text = _subject_text(tender)
-    return any(marker in text for marker in NON_PROFILE_MARKERS)
+    return any(pattern.search(text) for pattern in NON_PROFILE_PATTERNS)
 
 
 def _is_passenger_transport(tender: Tender) -> bool:
@@ -314,6 +338,8 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
         reason=reason,
         signals=analysis.signals,
         model=analysis.model,
+        criteria_hash=analysis.criteria_hash,
+        guardrails_version=analysis.guardrails_version,
         error=analysis.error,
         analyzed_at=analysis.analyzed_at,
     )
@@ -378,6 +404,7 @@ class TenderAnalyzer:
         self.ollama = ollama
         self.config = config
         self.system_prompt = build_system_prompt(criteria)
+        self.criteria_hash = compute_criteria_hash(criteria)
 
     def analyze(self, tender: Tender, include_detail: bool = True) -> Analysis:
         user_prompt = build_user_prompt(tender, include_detail=include_detail)
@@ -385,16 +412,17 @@ class TenderAnalyzer:
             data = self.ollama.chat_json(self.system_prompt, user_prompt)
             analysis = normalize_analysis(data, self.config.ollama_model)
             analysis = apply_guardrails(tender, analysis)
-            analysis.analyzed_at = now_iso()
-            return analysis
         except (OllamaError, ValueError, KeyError, TypeError) as exc:
             log.error("Не удалось проанализировать %s: %s", tender.external_id, exc)
-            return Analysis(
+            analysis = Analysis(
                 score=0,
                 relevant=False,
                 category="Ошибка ИИ",
                 reason=str(exc)[:600],
                 model=self.config.ollama_model,
                 error=str(exc),
-                analyzed_at=now_iso(),
             )
+        analysis.criteria_hash = self.criteria_hash
+        analysis.guardrails_version = GUARDRAILS_VERSION
+        analysis.analyzed_at = now_iso()
+        return analysis

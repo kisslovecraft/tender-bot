@@ -110,6 +110,130 @@ def test_needs_analysis_lifecycle(db):
     assert loaded.attempts == 1
 
 
+def test_analysis_stores_criteria_hash_and_guardrails_version(db):
+    tender = db.upsert_tender(make_tender())
+    db.save_analysis(
+        tender,
+        Analysis(
+            score=8,
+            relevant=True,
+            model="qwen2.5:7b",
+            criteria_hash="criteria-hash",
+            guardrails_version="2",
+            analyzed_at=now_iso(),
+        ),
+    )
+    loaded = db.get_analysis(tender.source, tender.external_id)
+    assert loaded is not None
+    assert loaded.criteria_hash == "criteria-hash"
+    assert loaded.guardrails_version == "2"
+    assert loaded.model == "qwen2.5:7b"
+
+
+def test_needs_analysis_detects_metadata_changes(db):
+    tender = db.upsert_tender(make_tender())
+    db.save_analysis(
+        tender,
+        Analysis(
+            score=8,
+            relevant=True,
+            model="qwen2.5:7b",
+            criteria_hash="hash-1",
+            guardrails_version="1",
+            analyzed_at=now_iso(),
+        ),
+    )
+
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="hash-1",
+            guardrails_version="1",
+            model="qwen2.5:7b",
+        )
+        is False
+    )
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="hash-2",
+            guardrails_version="1",
+            model="qwen2.5:7b",
+        )
+        is True
+    )
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="hash-1",
+            guardrails_version="2",
+            model="qwen2.5:7b",
+        )
+        is True
+    )
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="hash-1",
+            guardrails_version="1",
+            model="another-model",
+        )
+        is True
+    )
+
+
+def test_needs_analysis_reanalyzes_legacy_rows_without_metadata(db):
+    tender = db.upsert_tender(make_tender())
+    db.save_analysis(
+        tender,
+        Analysis(
+            score=8,
+            relevant=True,
+            model="qwen2.5:7b",
+            analyzed_at=now_iso(),
+        ),
+    )
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="hash",
+            guardrails_version="2",
+            model="qwen2.5:7b",
+        )
+        is True
+    )
+
+
+def test_needs_analysis_ignores_metadata_for_prefilter(db):
+    tender = db.upsert_tender(make_tender())
+    db.save_analysis(
+        tender,
+        Analysis(
+            score=0,
+            relevant=False,
+            category="Предфильтр",
+            reason="статус",
+            model="prefilter",
+            analyzed_at=now_iso(),
+        ),
+    )
+    assert (
+        db.needs_analysis(
+            tender.source,
+            tender.external_id,
+            criteria_hash="new-hash",
+            guardrails_version="new-version",
+            model="another-model",
+        )
+        is False
+    )
+
+
 def test_failed_analysis_is_retried_three_times(db):
     tender = db.upsert_tender(make_tender())
     for attempt in range(1, 4):

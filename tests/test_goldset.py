@@ -5,7 +5,13 @@ import csv
 import pytest
 
 from tender_bot.models import Analysis, Tender
-from tools.eval_goldset import compute_metrics, parse_label, predict, read_goldset
+from tools.eval_goldset import (
+    collect_labeled_rows,
+    compute_metrics,
+    parse_label,
+    predict,
+    read_goldset,
+)
 from tools.make_goldset import CSV_COLUMNS, matches_profile, select_rows, write_csv
 
 
@@ -146,6 +152,25 @@ def test_read_goldset_supports_comma_and_semicolon(tmp_path):
     rows = read_goldset(semicolon)
     assert rows[0]["id"] == "3"
     assert rows[0]["title"] == "Канцелярия"
+
+
+def test_read_goldset_preserves_cyrillic_bom_and_optional_columns(tmp_path):
+    path = tmp_path / "bom.csv"
+    path.write_text(
+        "id;title;my_label\n"
+        "1;Доставка песка;1\n"
+        "2;Мебель;\n"
+        "3;Щебень;0\n",
+        encoding="utf-8-sig",
+    )
+    rows = read_goldset(path)
+    assert rows[0]["title"] == "Доставка песка"
+    assert "ai_score" not in rows[0]
+    assert "ai_reason" not in rows[0]
+
+    labeled, errors = collect_labeled_rows(rows)
+    assert errors == []
+    assert [(row["id"], label) for row, label in labeled] == [("1", 1), ("3", 0)]
 
 
 def test_read_goldset_requires_label_column(tmp_path):

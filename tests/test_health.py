@@ -174,6 +174,51 @@ def test_collection_drop_uses_listing_total(config, db):
     assert "сайт сообщает 1000" in notifier.messages[0]
 
 
+def test_collection_drop_compares_vitebsk_collected_to_listing_total(config, db):
+    notifier = FakeNotifier()
+    health = make_health(config, db, notifier)
+    health.record_success(
+        collected=100,
+        pages=10,
+        listing_total=1000,
+        listing_collected=900,
+        analyzed=50,
+        failed=0,
+    )
+
+    assert health.check_collection_drop(100, 10, 1000, listing_collected=900) is False
+    assert notifier.messages == []
+
+    assert health.check_collection_drop(100, 10, 1000, listing_collected=100) is True
+    assert "сайт сообщает 1000, собрано 100" in notifier.messages[0]
+
+
+def test_collection_drop_skips_listing_total_when_collection_is_truncated(config, db):
+    notifier = FakeNotifier()
+    health = make_health(config, db, notifier)
+    health.record_success(
+        collected=100,
+        pages=2,
+        listing_total=1000,
+        listing_collected=40,
+        analyzed=50,
+        failed=0,
+    )
+
+    assert (
+        health.check_collection_drop(
+            100,
+            2,
+            1000,
+            listing_collected=40,
+            truncated=True,
+        )
+        is False
+    )
+    assert notifier.messages == []
+    assert health.active_incidents() == []
+
+
 def test_status_and_status_file(config, db, tmp_path):
     start = datetime(2026, 11, 10, 8, 0)
     health = make_health(config, db, None, now=start)
@@ -181,6 +226,7 @@ def test_status_and_status_file(config, db, tmp_path):
         collected=100,
         pages=10,
         listing_total=100,
+        listing_collected=95,
         analyzed=50,
         failed=1,
         now=start,
@@ -191,6 +237,7 @@ def test_status_and_status_file(config, db, tmp_path):
     assert status.last_collected == 100
     assert status.last_pages == 10
     assert status.last_listing_total == 100
+    assert status.last_listing_collected == 95
     assert status.last_ai_analyzed == 50
     assert status.last_ai_failed == 1
 
@@ -200,11 +247,13 @@ def test_status_and_status_file(config, db, tmp_path):
     path = health.write_status(tmp_path / "status.json")
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["last_collected"] == 100
+    assert data["last_listing_collected"] == 95
     assert data["active_incidents"] == []
 
     text = format_status(status, config, path)
     assert "Последний успешный цикл" in text
     assert "100 тендеров" in text
+    assert "собрано по запросу: 95" in text
     assert "ошибок: 1" in text
 
 

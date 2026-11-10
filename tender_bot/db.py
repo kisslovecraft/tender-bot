@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS tenders (
     ai_reason TEXT NOT NULL DEFAULT '',
     ai_signals_json TEXT NOT NULL DEFAULT '[]',
     ai_model TEXT NOT NULL DEFAULT '',
+    ai_criteria_hash TEXT NOT NULL DEFAULT '',
+    ai_guardrails_version TEXT NOT NULL DEFAULT '',
     ai_error TEXT NOT NULL DEFAULT '',
     ai_attempts INTEGER NOT NULL DEFAULT 0,
     analyzed_at TEXT,
@@ -95,6 +97,8 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "ai_reason": "TEXT NOT NULL DEFAULT ''",
     "ai_signals_json": "TEXT NOT NULL DEFAULT '[]'",
     "ai_model": "TEXT NOT NULL DEFAULT ''",
+    "ai_criteria_hash": "TEXT NOT NULL DEFAULT ''",
+    "ai_guardrails_version": "TEXT NOT NULL DEFAULT ''",
     "ai_error": "TEXT NOT NULL DEFAULT ''",
     "ai_attempts": "INTEGER NOT NULL DEFAULT 0",
     "analyzed_at": "TEXT",
@@ -307,6 +311,8 @@ class Database:
             analysis.reason,
             json.dumps(analysis.signals, ensure_ascii=False),
             analysis.model,
+            analysis.criteria_hash,
+            analysis.guardrails_version,
             analysis.error,
             analyzed_at,
             tender.source,
@@ -321,6 +327,8 @@ class Database:
                 ai_reason = ?,
                 ai_signals_json = ?,
                 ai_model = ?,
+                ai_criteria_hash = ?,
+                ai_guardrails_version = ?,
                 ai_error = ?,
                 ai_attempts = ai_attempts + 1,
                 analyzed_at = ?
@@ -339,6 +347,8 @@ class Database:
                     ai_reason = ?,
                     ai_signals_json = ?,
                     ai_model = ?,
+                    ai_criteria_hash = ?,
+                    ai_guardrails_version = ?,
                     ai_error = ?,
                     ai_attempts = ai_attempts + 1,
                     analyzed_at = ?
@@ -352,7 +362,8 @@ class Database:
         row = self.conn.execute(
             """
             SELECT ai_score, ai_relevant, ai_category, ai_reason, ai_signals_json,
-                   ai_model, ai_error, ai_attempts, analyzed_at
+                   ai_model, ai_criteria_hash, ai_guardrails_version, ai_error,
+                   ai_attempts, analyzed_at
             FROM tenders WHERE source = ? AND external_id = ?
             """,
             (source, external_id),
@@ -366,14 +377,25 @@ class Database:
             reason=row["ai_reason"] or "",
             signals=_load_json(row["ai_signals_json"], []),
             model=row["ai_model"] or "",
+            criteria_hash=row["ai_criteria_hash"] or "",
+            guardrails_version=row["ai_guardrails_version"] or "",
             error=row["ai_error"] or "",
             analyzed_at=row["analyzed_at"] or "",
             attempts=row["ai_attempts"] or 0,
         )
 
-    def needs_analysis(self, source: str, external_id: str) -> bool:
+    def needs_analysis(
+        self,
+        source: str,
+        external_id: str,
+        *,
+        criteria_hash: str | None = None,
+        guardrails_version: str | None = None,
+        model: str | None = None,
+    ) -> bool:
         row = self.conn.execute(
-            "SELECT ai_score, ai_error, ai_attempts, analyzed_at FROM tenders "
+            "SELECT ai_score, ai_error, ai_attempts, analyzed_at, ai_model, "
+            "ai_criteria_hash, ai_guardrails_version FROM tenders "
             "WHERE source = ? AND external_id = ?",
             (source, external_id),
         ).fetchone()
@@ -382,6 +404,19 @@ class Database:
         if row["ai_score"] is None and not row["ai_error"]:
             return True
         if row["ai_error"] and (row["ai_attempts"] or 0) < 3:
+            return True
+        # Prefilter decisions do not depend on criteria, guardrails or model.
+        # Re-running them every cycle would only add noise.
+        if row["ai_model"] == "prefilter":
+            return False
+        if criteria_hash is not None and row["ai_criteria_hash"] != criteria_hash:
+            return True
+        if (
+            guardrails_version is not None
+            and row["ai_guardrails_version"] != guardrails_version
+        ):
+            return True
+        if model is not None and row["ai_model"] != model:
             return True
         return False
 

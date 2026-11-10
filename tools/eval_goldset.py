@@ -85,6 +85,24 @@ def parse_label(value: str | None) -> int | None:
     return int(text)
 
 
+def collect_labeled_rows(
+    rows: list[dict[str, str]],
+) -> tuple[list[tuple[dict[str, str], int]], list[str]]:
+    """Return labeled rows and formatting errors, skipping blank my_label."""
+    labeled: list[tuple[dict[str, str], int]] = []
+    errors: list[str] = []
+    for line_number, row in enumerate(rows, start=2):
+        try:
+            label = parse_label(row.get("my_label"))
+        except ValueError as exc:
+            errors.append(f"строка {line_number}: {exc}")
+            continue
+        if label is None:
+            continue
+        labeled.append((row, label))
+    return labeled, errors
+
+
 def compute_metrics(pairs: list[tuple[int, int]]) -> dict[str, float | int]:
     tp = sum(1 for label, predicted in pairs if label == 1 and predicted == 1)
     fp = sum(1 for label, predicted in pairs if label == 0 and predicted == 1)
@@ -263,17 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Не удалось прочитать CSV: {exc}", file=sys.stderr)
         return 1
 
-    labeled: list[tuple[dict[str, str], int]] = []
-    label_errors: list[str] = []
-    for line_number, row in enumerate(rows, start=2):
-        try:
-            label = parse_label(row.get("my_label"))
-        except ValueError as exc:
-            label_errors.append(f"строка {line_number}: {exc}")
-            continue
-        if label is None:
-            continue
-        labeled.append((row, label))
+    labeled, label_errors = collect_labeled_rows(rows)
 
     if label_errors:
         print("Ошибки разметки:", file=sys.stderr)

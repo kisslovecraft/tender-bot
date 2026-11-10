@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,6 +12,8 @@ from bs4 import BeautifulSoup
 from tender_bot.models import Tender
 from tender_bot.sources.goszakupki import (
     DetailData,
+    GoszakupkiSource,
+    ListingPage,
     _external_id_from_url,
     _extract_delivery,
     _extract_okrb,
@@ -198,3 +203,132 @@ def test_extract_delivery_and_okrb_from_lot_text():
 def test_extract_delivery_returns_empty_without_marker():
     assert _extract_delivery("Обычный текст") == ""
     assert _extract_okrb("Обычный текст") == ""
+
+
+def make_listing_page(
+    ids: list[str],
+    total: int | None = None,
+    page_size: int = 20,
+) -> ListingPage:
+    tenders = [
+        Tender(
+            source="goszakupki",
+            external_id=external_id,
+            url=f"https://goszakupki.by/single-source/view/{external_id}",
+            title=f"Тендер {external_id}",
+        )
+        for external_id in ids
+    ]
+    return ListingPage(tenders=tenders, total=total, page_size=page_size)
+
+
+class FakeListingSource(GoszakupkiSource):
+    def __init__(self, config, pages: dict[int, ListingPage], error_pages=()):
+        super().__init__(client=None, config=config)
+        self.pages = pages
+        self.error_pages = set(error_pages)
+        self.requested: list[int] = []
+
+    def fetch_listing_page(self, params, page: int) -> ListingPage:
+        self.requested.append(page)
+        if page in self.error_pages:
+            raise RuntimeError("listing page failed")
+        return self.pages[page]
+
+
+def test_collect_uses_stable_page_size_and_stops_at_last_page(config):
+    config = replace(config, extra_keywords=(), max_pages_per_query=5)
+    pages = {
+        1: make_listing_page([f"a{i}" for i in range(1, 21)], total=21, page_size=20),
+        2: make_listing_page(["a21"], total=21, page_size=1),
+    }
+    source = FakeListingSource(config, pages)
+
+    tenders = source.collect(date(2026, 11, 1), date(2026, 11, 10))
+    stats = source.last_collection
+
+    assert source.requested == [1, 2]
+    assert len(tenders) == 21
+    assert stats.listing_total == 21
+    assert stats.listing_collected == 21
+    assert stats.expected_pages == 2
+    assert stats.page_size == 20
+    assert stats.truncated is False
+    assert stats.stopped_early is False
+
+
+def test_collect_marks_truncated_when_max_pages_is_reached(config):
+    config = replace(config, extra_keywords=(), max_pages_per_query=2)
+    pages = {
+        1: make_listing_page([f"a{i}" for i in range(1, 21)], total=100, page_size=20),
+        2: make_listing_page([f"a{i}" for i in range(21, 41)], total=100, page_size=20),
+    }
+    source = FakeListingSource(config, pages)
+
+    tenders = source.collect(date(2026, 11, 1), date(2026, 11, 10))
+    stats = source.last_collection
+
+    assert source.requested == [1, 2]
+    assert len(tenders) == 40
+    assert stats.expected_pages == 5
+    assert stats.listing_collected == 40
+    assert stats.truncated is True
+    assert stats.stopped_early is False
+
+
+def test_collect_does_not_warn_on_repeat_at_expected_end(config, caplog):
+    config = replace(config, extra_keywords=(), max_pages_per_query=5)
+    first_page = [f"a{i}" for i in range(1, 21)]
+    pages = {
+        1: make_listing_page(first_page, total=40, page_size=20),
+        2: make_listing_page(first_page, total=40, page_size=20),
+    }
+    source = FakeListingSource(config, pages)
+
+    with caplog.at_level(logging.INFO, logger="tender_bot.sources.goszakupki"):
+        tenders = source.collect(date(2026, 11, 1), date(2026, 11, 10))
+
+    stats = source.last_collection
+    assert source.requested == [1, 2]
+    assert len(tenders) == 20
+    assert stats.stopped_early is False
+    repeats = [record for record in caplog.records if "повторяет" in record.message]
+    assert repeats
+    assert all(record.levelno == logging.INFO for record in repeats)
+
+
+def test_collect_warns_on_repeat_before_expected_end(config, caplog):
+    config = replace(config, extra_keywords=(), max_pages_per_query=5)
+    first_page = [f"a{i}" for i in range(1, 21)]
+    second_page = ["a1", *[f"b{i}" for i in range(2, 21)]]
+    pages = {
+        1: make_listing_page(first_page, total=100, page_size=20),
+        2: make_listing_page(second_page, total=100, page_size=20),
+    }
+    source = FakeListingSource(config, pages)
+
+    with caplog.at_level(logging.INFO, logger="tender_bot.sources.goszakupki"):
+        tenders = source.collect(date(2026, 11, 1), date(2026, 11, 10))
+
+    stats = source.last_collection
+    assert source.requested == [1, 2]
+    assert len(tenders) == 20
+    assert stats.stopped_early is True
+    repeats = [record for record in caplog.records if "повторяется" in record.message]
+    assert repeats
+    assert any(record.levelno == logging.WARNING for record in repeats)
+
+
+def test_collect_records_page_error(config):
+    config = replace(config, extra_keywords=(), max_pages_per_query=5)
+    pages = {
+        1: make_listing_page([f"a{i}" for i in range(1, 21)], total=100, page_size=20),
+    }
+    source = FakeListingSource(config, pages, error_pages={2})
+
+    tenders = source.collect(date(2026, 11, 1), date(2026, 11, 10))
+    stats = source.last_collection
+
+    assert len(tenders) == 20
+    assert stats.page_errors == 1
+    assert stats.stopped_early is True

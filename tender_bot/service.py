@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from .ai.analyzer import TenderAnalyzer, prefilter
+from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
 from .ai.ollama import OllamaClient, OllamaError
 from .config import Config
 from .db import Database
@@ -240,6 +240,8 @@ class TenderBotService:
                 stats.collected,
                 collection.pages,
                 collection.listing_total,
+                listing_collected=collection.listing_collected,
+                truncated=collection.truncated,
             )
 
         if not tenders:
@@ -249,6 +251,7 @@ class TenderBotService:
                 collected=0,
                 pages=collection.pages,
                 listing_total=collection.listing_total,
+                listing_collected=collection.listing_collected,
                 analyzed=0,
                 failed=0,
             )
@@ -260,9 +263,17 @@ class TenderBotService:
         for tender in tenders:
             stored.append(self.db.upsert_tender(tender))
 
+        assert self.analyzer is not None
+        criteria_hash = self.analyzer.criteria_hash
         candidates: list[Tender] = []
         for tender in stored:
-            if not force and not self.db.needs_analysis(tender.source, tender.external_id):
+            if not force and not self.db.needs_analysis(
+                tender.source,
+                tender.external_id,
+                criteria_hash=criteria_hash,
+                guardrails_version=GUARDRAILS_VERSION,
+                model=self.config.ollama_model,
+            ):
                 continue
             skip, reason = prefilter(tender, self.config)
             if skip:
@@ -272,6 +283,8 @@ class TenderBotService:
                     category="Предфильтр",
                     reason=reason,
                     model="prefilter",
+                    criteria_hash=criteria_hash,
+                    guardrails_version=GUARDRAILS_VERSION,
                     analyzed_at=now_iso(),
                 )
                 self.db.save_analysis(tender, analysis)
@@ -291,7 +304,6 @@ class TenderBotService:
             stats.skipped,
         )
 
-        assert self.analyzer is not None
         for index, tender in enumerate(candidates, 1):
             if self._stop.is_set():
                 log.info("Остановка по запросу пользователя")
@@ -423,6 +435,7 @@ class TenderBotService:
             collected=stats.collected,
             pages=collection.pages,
             listing_total=collection.listing_total,
+            listing_collected=collection.listing_collected,
             analyzed=stats.analyzed,
             failed=stats.failed,
         )

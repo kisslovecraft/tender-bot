@@ -33,9 +33,12 @@ class CollectionStats:
     pages: int = 0
     tenders: int = 0
     listing_total: int | None = None
+    listing_collected: int = 0
     expected_pages: int | None = None
+    page_size: int = DEFAULT_PAGE_SIZE
     page_errors: int = 0
     stopped_early: bool = False
+    truncated: bool = False
 
 
 @dataclass
@@ -485,9 +488,15 @@ class GoszakupkiSource:
         stats = CollectionStats()
         self.last_collection = stats
         seen: dict[str, Tender] = {}
-        for label, params, max_pages in queries:
+        for query_index, (label, params, max_pages) in enumerate(queries):
             log.info("Сбор: %s", label)
             previous_first: str | None = None
+            query_seen: set[str] = set()
+            query_total: int | None = None
+            query_expected_pages: int | None = None
+            query_page_size = DEFAULT_PAGE_SIZE
+            query_truncated = False
+
             for page_number in range(1, max_pages + 1):
                 try:
                     page = self.fetch_listing_page(params, page_number)
@@ -497,24 +506,64 @@ class GoszakupkiSource:
                     log.warning("Не удалось получить «%s», страница %d: %s", label, page_number, exc)
                     break
                 stats.pages += 1
-                if page.total is not None and stats.listing_total is None:
-                    stats.listing_total = page.total
-                    stats.expected_pages = math.ceil(page.total / max(1, page.page_size))
+
+                if page.total is not None:
+                    # Remember the first page size: the summary on the last
+                    # partial page reports its own row count (e.g. 1), which
+                    # must not be used to calculate the number of pages.
+                    if query_total is None:
+                        query_page_size = max(1, page.page_size)
+                    query_total = page.total
+                    query_expected_pages = math.ceil(query_total / query_page_size)
+                    query_truncated = (
+                        query_expected_pages is not None
+                        and query_expected_pages > max_pages
+                    )
+                    if query_index == 0:
+                        stats.listing_total = query_total
+                        stats.expected_pages = query_expected_pages
+                        stats.page_size = query_page_size
+                        stats.truncated = query_truncated
+
                 if not page.tenders:
-                    if stats.expected_pages and page_number < stats.expected_pages:
+                    if query_expected_pages and page_number < query_expected_pages:
                         stats.stopped_early = True
+                        log.warning(
+                            "«%s»: пустая страница %d до ожидаемого конца (%d стр.)",
+                            label,
+                            page_number,
+                            query_expected_pages,
+                        )
                     break
 
                 first_id = page.tenders[0].external_id
                 if first_id == previous_first:
-                    stats.stopped_early = True
-                    log.warning("Страница %d для «%s» повторяется, остановка", page_number, label)
+                    normal_end = (
+                        query_expected_pages is not None
+                        and page_number >= query_expected_pages
+                    )
+                    if normal_end:
+                        log.info(
+                            "«%s»: страница %d повторяет предыдущую после "
+                            "ожидаемого конца (%d стр.), остановка",
+                            label,
+                            page_number,
+                            query_expected_pages,
+                        )
+                    else:
+                        stats.stopped_early = True
+                        log.warning(
+                            "Страница %d для «%s» повторяется, остановка",
+                            page_number,
+                            label,
+                        )
                     break
                 previous_first = first_id
 
                 for tender in page.tenders:
                     tender.search_query = label
                     seen.setdefault(tender.external_id, tender)
+                    query_seen.add(tender.external_id)
 
                 log.debug(
                     "«%s», стр. %d: %d тендеров, всего %d",
@@ -523,12 +572,22 @@ class GoszakupkiSource:
                     len(page.tenders),
                     len(seen),
                 )
-                if page.total is not None:
-                    total_pages = math.ceil(page.total / max(1, page.page_size))
-                    if page_number >= total_pages:
+                if query_expected_pages is not None:
+                    if page_number >= query_expected_pages:
                         break
-                elif len(page.tenders) < page.page_size:
+                elif len(page.tenders) < query_page_size:
                     break
+
+            if query_index == 0:
+                stats.listing_collected = len(query_seen)
+            if query_truncated:
+                log.info(
+                    "«%s»: достигнут лимит %d страниц (сайт сообщает %s)",
+                    label,
+                    max_pages,
+                    query_total,
+                )
+
         stats.tenders = len(seen)
         return list(seen.values())
 

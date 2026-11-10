@@ -5,12 +5,15 @@ from dataclasses import replace
 import pytest
 
 from tender_bot.ai.analyzer import (
+    GUARDRAILS_VERSION,
+    TenderAnalyzer,
     _is_equipment_purchase,
     _is_non_profile_service,
     _is_passenger_transport,
     _is_railway,
     _region_status,
     apply_guardrails,
+    compute_criteria_hash,
     normalize_analysis,
     prefilter,
 )
@@ -262,6 +265,55 @@ def test_is_equipment_purchase_detects_purchase_and_repair():
     )
 
 
+@pytest.mark.parametrize(
+    ("title", "lots"),
+    [
+        (
+            "Закупка материалов для опорной конструкции сада",
+            [{"Предмет закупки": "якорь анкер шпалерный"}],
+        ),
+        (
+            "Работы по ремонту автобуса для Негорельской средней школы",
+            [],
+        ),
+        (
+            "Интерактивная панель и рельсовые системы для интерактивной панели",
+            [],
+        ),
+    ],
+)
+def test_railway_word_boundaries_do_not_false_match(title, lots):
+    assert not _is_railway(make_tender(title=title, lots=lots))
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Текущий ремонт автомобильной дороги",
+        "Строительство автобусной остановки",
+        "Ремонт общежития техникума",
+        "Ремонт экрана",
+        "Поставка экрана для актового зала",
+    ],
+)
+def test_equipment_word_boundaries_do_not_false_match(title):
+    assert not _is_equipment_purchase(make_tender(title=title))
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Автобетоносмеситель",
+        "Автосамосвал",
+        "Мини-экскаватор",
+        "Автопогрузчик",
+        "Автокран",
+    ],
+)
+def test_equipment_word_boundaries_keep_prefixed_terms(title):
+    assert _is_equipment_purchase(make_tender(title=title))
+
+
 def test_is_non_profile_service_detects_supervision_design_and_survey():
     assert _is_non_profile_service(
         make_tender(title="Услуги инженерной организации по техническому надзору")
@@ -484,3 +536,53 @@ def test_guardrails_keep_vitebsk_match():
     assert result.score == 9
     assert result.relevant is True
     assert "Автоограничение" not in result.reason
+
+
+def test_compute_criteria_hash_is_stable_and_line_ending_insensitive():
+    first = compute_criteria_hash("Критерии компании\r\nВторая строка")
+    second = compute_criteria_hash("  Критерии компании\nВторая строка  ")
+    changed = compute_criteria_hash("Критерии компании\nДругая строка")
+    assert first == second
+    assert first != changed
+    assert len(first) == 64
+
+
+class FakeOllama:
+    def __init__(self, data: dict | None = None, error: Exception | None = None):
+        self.data = data
+        self.error = error
+
+    def chat_json(self, system: str, user: str) -> dict:
+        if self.error is not None:
+            raise self.error
+        assert self.data is not None
+        return self.data
+
+
+def test_analyzer_stores_criteria_hash_guardrails_version_and_model(config):
+    criteria = "Тестовые критерии"
+    analyzer = TenderAnalyzer(
+        FakeOllama({"score": 8, "relevant": True, "reason": "Подходит"}),
+        config,
+        criteria,
+    )
+    analysis = analyzer.analyze(make_tender())
+    assert analysis.criteria_hash == compute_criteria_hash(criteria)
+    assert analysis.guardrails_version == GUARDRAILS_VERSION
+    assert analysis.model == config.ollama_model
+
+
+def test_analyzer_stores_metadata_on_model_error(config):
+    from tender_bot.ai.ollama import OllamaError
+
+    criteria = "Тестовые критерии"
+    analyzer = TenderAnalyzer(
+        FakeOllama(error=OllamaError("timeout")),
+        config,
+        criteria,
+    )
+    analysis = analyzer.analyze(make_tender())
+    assert analysis.error == "timeout"
+    assert analysis.criteria_hash == compute_criteria_hash(criteria)
+    assert analysis.guardrails_version == GUARDRAILS_VERSION
+    assert analysis.model == config.ollama_model
