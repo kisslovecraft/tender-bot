@@ -21,7 +21,6 @@ from tools.eval_goldset import (
     compute_selected_metrics,
     compute_threshold_metrics,
     count_uncertain,
-    count_zero_tenders,
     estimate_random_zero_missed,
     evaluate_tender,
     parse_label,
@@ -29,6 +28,7 @@ from tools.eval_goldset import (
     predict,
     read_goldset,
     write_json_report,
+    zero_counts_in_db,
 )
 from tools.make_goldset import CSV_COLUMNS, matches_profile, select_rows, write_csv
 
@@ -363,11 +363,18 @@ def test_group_recall_and_random_zero_estimate():
     assert groups["zero_random"]["tp"] == 1
     assert groups["zero_random"]["recall"] == pytest.approx(0.5)
 
-    estimate = estimate_random_zero_missed(predictions, zero_total_db=100)
-    assert estimate["zeros_in_sample"] == 4
-    assert estimate["zeros_outside_sample"] == 96
+    # 3 random zeros without profile keywords are in the sample, 400-3 outside.
+    estimate = estimate_random_zero_missed(
+        predictions,
+        {"total": 600, "without_keywords": 400},
+    )
+    assert estimate["zeros_in_sample_without_keywords"] == 3
+    assert estimate["positives_in_sample"] == 2
+    assert estimate["missed_in_sample"] == 1
+    assert estimate["zeros_in_db_without_keywords"] == 400
+    assert estimate["zeros_outside_sample"] == 397
     assert estimate["fn_rate"] == pytest.approx(0.5)
-    assert estimate["estimated_missed"] == pytest.approx(48.0)
+    assert estimate["estimated_missed"] == pytest.approx(198.5)
 
 
 def test_classify_group_uses_db_score_and_profile_keywords():
@@ -606,7 +613,9 @@ def test_build_json_payload_contains_params_metrics_and_false_lists(
         threshold_metrics=compute_threshold_metrics(predictions),
         selected_metrics=compute_selected_metrics(predictions),
         group_metrics=compute_group_metrics(predictions),
-        zero_estimate=estimate_random_zero_missed(predictions, 100),
+        zero_estimate=estimate_random_zero_missed(
+            predictions, {"total": 600, "without_keywords": 400}
+        ),
         details_fetched=0,
         details_failed=1,
     )
@@ -626,7 +635,7 @@ def test_build_json_payload_contains_params_metrics_and_false_lists(
     assert data["false_negatives"][0]["reason"] == "низкая оценка"
 
 
-def test_count_zero_tenders_ignores_errors_and_unanalyzed(config):
+def test_zero_counts_in_db_ignores_errors_and_unanalyzed(config):
     db = Database(config.db_path)
     db.init()
     try:
@@ -643,6 +652,18 @@ def test_count_zero_tenders_ignores_errors_and_unanalyzed(config):
                     analyzed_at=now_iso(),
                 ),
             )
+        keyword_zero = db.upsert_tender(
+            make_tender(external_id="zk", title="Доставка песка")
+        )
+        db.save_analysis(
+            keyword_zero,
+            Analysis(
+                score=0,
+                relevant=False,
+                model="m",
+                analyzed_at=now_iso(),
+            ),
+        )
         errored = db.upsert_tender(
             make_tender(external_id="err", title="Ошибка")
         )
@@ -658,7 +679,9 @@ def test_count_zero_tenders_ignores_errors_and_unanalyzed(config):
         )
         db.upsert_tender(make_tender(external_id="new", title="Не оценён"))
 
-        assert count_zero_tenders(db) == 2
+        counts = zero_counts_in_db(db, ("пес", "щеб"))
+        assert counts["total"] == 3
+        assert counts["without_keywords"] == 2
     finally:
         db.close()
 

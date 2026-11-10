@@ -252,26 +252,32 @@ def compute_group_metrics(predictions: list[dict]) -> dict[str, dict]:
 
 def estimate_random_zero_missed(
     predictions: list[dict],
-    zero_total_db: int,
+    zero_counts: dict[str, int],
 ) -> dict[str, float | int | None]:
-    """Estimate missed relevant tenders among all zero-score DB rows.
+    """Estimate missed relevant tenders among zero-score DB rows.
 
-    The FN rate observed on the sampled random zeros is extrapolated to the
-    zero-score tenders that are outside the evaluated sample.
+    The FN rate is computed only on the sampled random zeros WITHOUT profile
+    keywords and extrapolated to the zero-score tenders without profile
+    keywords that are outside the evaluated sample.
     """
     group = compute_group_metrics(predictions)["zero_random"]
     zeros_in_sample = sum(
-        1 for item in predictions if item.get("baseline_score") == 0
+        1
+        for item in predictions
+        if item.get("group") == "zero_random"
     )
-    zeros_outside = max(0, int(zero_total_db) - zeros_in_sample)
+    zeros_in_db_without_keywords = int(zero_counts.get("without_keywords") or 0)
+    zeros_outside = max(0, zeros_in_db_without_keywords - zeros_in_sample)
     fn_rate = (
         group["fn"] / group["positives"] if group["positives"] else None
     )
     estimated = fn_rate * zeros_outside if fn_rate is not None else None
     return {
+        "positives_in_sample": group["positives"],
+        "missed_in_sample": group["fn"],
         "fn_rate": fn_rate,
-        "zeros_in_sample": zeros_in_sample,
-        "zeros_in_db": int(zero_total_db),
+        "zeros_in_db_without_keywords": zeros_in_db_without_keywords,
+        "zeros_in_sample_without_keywords": zeros_in_sample,
         "zeros_outside_sample": zeros_outside,
         "estimated_missed": estimated,
     }
@@ -309,17 +315,31 @@ def baseline_score_for(
         return None
 
 
-def count_zero_tenders(db: Database) -> int:
-    row = db.conn.execute(
+def zero_counts_in_db(
+    db: Database,
+    keywords: tuple[str, ...] | list[str],
+) -> dict[str, int]:
+    """Count zero-score DB rows, separating rows without profile keywords.
+
+    Only error-free, already analyzed rows are counted, matching how the
+    goldset was sampled.
+    """
+    rows = db.conn.execute(
         """
-        SELECT COUNT(*) AS count FROM tenders
+        SELECT external_id, title FROM tenders
         WHERE ai_error = ''
           AND analyzed_at IS NOT NULL
           AND ai_score IS NOT NULL
           AND ai_score = 0
         """
-    ).fetchone()
-    return int(row["count"] or 0)
+    ).fetchall()
+    total = len(rows)
+    without_keywords = sum(
+        1
+        for row in rows
+        if not matches_profile(str(row["title"]), keywords)
+    )
+    return {"total": total, "without_keywords": without_keywords}
 
 
 def predict(
@@ -563,15 +583,18 @@ def _print_group_recall(
 
     if zero_estimate["fn_rate"] is None:
         print(
-            "  Оценка пропущенных среди нулей вне выборки: "
-            "— (нет положительных в случайных нулях)"
+            "  Пропущено среди случайных нулей без профильных слов: "
+            "— (нет положительных в выборке)"
         )
     else:
         print(
-            "  Оценка пропущенных среди нулей вне выборки: "
-            f"{zero_estimate['fn_rate']:.3f} × "
-            f"{zero_estimate['zeros_outside_sample']} = "
-            f"{zero_estimate['estimated_missed']:.1f}"
+            "  Пропущено среди случайных нулей без профильных слов: "
+            f"{zero_estimate['missed_in_sample']} из "
+            f"{zero_estimate['positives_in_sample']} "
+            f"(доля {zero_estimate['fn_rate']:.3f}), ориентировочно "
+            f"~{zero_estimate['estimated_missed']:.0f} пропущено на базе "
+            f"(нулей без профильных слов в БД: "
+            f"{zero_estimate['zeros_in_db_without_keywords']})"
         )
 
 
@@ -812,7 +835,7 @@ def _run(args: argparse.Namespace, config: Config, threshold: int) -> int:
         groups = compute_group_metrics(predictions)
         zero_estimate = estimate_random_zero_missed(
             predictions,
-            count_zero_tenders(db),
+            zero_counts_in_db(db, keywords),
         )
 
         print("\nРезультат")

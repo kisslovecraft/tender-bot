@@ -32,6 +32,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--force", action="store_true", help="повторно анализировать уже обработанные тендеры")
     parser.add_argument("--no-telegram", action="store_true", help="не отправлять сообщения в Telegram в этом запуске")
+    parser.add_argument("--skip-if-locked", action="store_true", help="если другой запуск уже идёт — штатно пропустить цикл (код 0); для плановых заданий")
     parser.add_argument("--limit", type=int, default=None, help="ограничить число тендеров для анализа ИИ")
     parser.add_argument("--days", type=int, default=None, help="переопределить LOOKBACK_DAYS")
     parser.add_argument("--open-report", action="store_true", help="открыть HTML-отчёт после завершения")
@@ -130,6 +131,12 @@ def _run_service(config: Config, args: argparse.Namespace) -> int:
     lock = SingleInstanceLock(config.data_dir / "bot.lock")
     if not lock.acquire():
         pid = lock.holder_pid() or "?"
+        if args.skip_if_locked:
+            # Плановый запуск (Планировщик Windows) штатно пропускается,
+            # если бот уже работает: это не сбой, алерт не нужен.
+            log.info("Пропуск цикла: другой запуск уже идёт (PID %s)", pid)
+            print(f"Пропуск цикла: другой запуск уже идёт (PID {pid}).")
+            return 0
         print(f"Бот уже запущен (PID {pid}). Дождитесь завершения или закройте другой процесс.")
         return 2
 
