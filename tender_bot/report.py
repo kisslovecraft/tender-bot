@@ -13,8 +13,9 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config
+from .documents import normalize_documents
 from .models import TenderResult
-from .textutils import clean_text, truncate
+from .textutils import clean_text, format_deadline, truncate
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def _result_to_dict(result: TenderResult) -> dict:
         "okrb": tender.okrb,
         "url": tender.url,
         "lots": tender.lots,
-        "documents": tender.documents,
+        "documents": normalize_documents(tender.documents),
         "search_query": tender.search_query,
         "first_seen_at": tender.first_seen_at,
         "last_seen_at": tender.last_seen_at,
@@ -100,7 +101,7 @@ def _lots_html(result: TenderResult) -> str:
 
 
 def _documents_html(result: TenderResult) -> str:
-    documents = result.tender.documents
+    documents = normalize_documents(result.tender.documents)
     if not documents:
         return ""
     items = []
@@ -128,7 +129,7 @@ def _card_html(result: TenderResult) -> str:
         [
             _meta_item("Заказчик", tender.customer),
             _meta_item("Цена", tender.display_price),
-            _meta_item("Срок", tender.deadline),
+            _meta_item("Срок", format_deadline(tender.deadline)),
             _meta_item("Категория", analysis.category),
             _meta_item("Процедура", tender.procedure),
             _meta_item("Статус", tender.status),

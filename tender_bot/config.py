@@ -84,6 +84,13 @@ class Config:
     telegram_min_score: int
     telegram_top_n: int
 
+    heartbeat_stale_hours: int
+    ai_error_alert_rate: float
+    ai_error_alert_min_sample: int
+    listing_drop_ratio: float
+    listing_drop_min_baseline: int
+    zero_tenders_weekdays_only: bool
+
     schedule_interval_minutes: int
     lookback_days: int
     log_retention_days: int
@@ -136,6 +143,12 @@ class Config:
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_min_score=_int(os.getenv("TELEGRAM_MIN_SCORE"), 7),
             telegram_top_n=_int(os.getenv("TELEGRAM_TOP_N"), 20),
+            heartbeat_stale_hours=_int(os.getenv("HEARTBEAT_STALE_HOURS"), 12),
+            ai_error_alert_rate=_float(os.getenv("AI_ERROR_ALERT_RATE"), 0.10),
+            ai_error_alert_min_sample=_int(os.getenv("AI_ERROR_ALERT_MIN_SAMPLE"), 10),
+            listing_drop_ratio=_float(os.getenv("LISTING_DROP_RATIO"), 0.5),
+            listing_drop_min_baseline=_int(os.getenv("LISTING_DROP_MIN_BASELINE"), 20),
+            zero_tenders_weekdays_only=_bool(os.getenv("ZERO_TENDERS_WEEKDAYS_ONLY"), True),
             schedule_interval_minutes=_int(os.getenv("SCHEDULE_INTERVAL_MINUTES"), 240),
             lookback_days=_int(os.getenv("LOOKBACK_DAYS"), 2),
             log_retention_days=_int(os.getenv("LOG_RETENTION_DAYS"), 30),
@@ -181,6 +194,16 @@ class Config:
             raise ValueError("MAX_RETRIES должен быть >= 1")
         if self.ai_retries < 1:
             raise ValueError("AI_RETRIES должен быть >= 1")
+        if self.heartbeat_stale_hours < 1:
+            raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
+        if not 0 <= self.ai_error_alert_rate <= 1:
+            raise ValueError("AI_ERROR_ALERT_RATE должен быть от 0 до 1")
+        if self.ai_error_alert_min_sample < 1:
+            raise ValueError("AI_ERROR_ALERT_MIN_SAMPLE должен быть >= 1")
+        if not 0 < self.listing_drop_ratio <= 1:
+            raise ValueError("LISTING_DROP_RATIO должен быть больше 0 и не больше 1")
+        if self.listing_drop_min_baseline < 1:
+            raise ValueError("LISTING_DROP_MIN_BASELINE должен быть >= 1")
 
     @property
     def criteria_text(self) -> str:

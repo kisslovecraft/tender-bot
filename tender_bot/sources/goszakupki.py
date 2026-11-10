@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from ..config import Config
+from ..documents import normalize_document
 from ..http import HttpClient
 from ..models import Tender
 from ..textutils import clean_text, normalize_text, parse_price, truncate
@@ -25,6 +26,16 @@ class ListingPage:
     tenders: list[Tender]
     total: int | None = None
     page_size: int = DEFAULT_PAGE_SIZE
+
+
+@dataclass
+class CollectionStats:
+    pages: int = 0
+    tenders: int = 0
+    listing_total: int | None = None
+    expected_pages: int | None = None
+    page_errors: int = 0
+    stopped_early: bool = False
 
 
 @dataclass
@@ -251,16 +262,16 @@ def _extract_documents(soup: BeautifulSoup, base_url: str) -> list[dict[str, str
         href = link.get("href")
         if not href:
             continue
-        url = urljoin(base_url, href)
-        if url in seen:
+        info_url = urljoin(base_url, href)
+        if info_url in seen:
             continue
-        seen.add(url)
+        seen.add(info_url)
         name = _node_text(link)
         if not name:
             name = clean_text(link.get("title", ""))
         if not name:
-            name = url.rsplit("/", 1)[-1]
-        documents.append({"name": name, "url": url})
+            name = urlparse(info_url).path.rsplit("/", 1)[-1]
+        documents.append(normalize_document({"name": name, "info_url": info_url}))
     return documents[:30]
 
 
@@ -436,6 +447,7 @@ class GoszakupkiSource:
     def __init__(self, client: HttpClient, config: Config):
         self.client = client
         self.config = config
+        self.last_collection = CollectionStats()
 
     def _get(self, path_or_url: str, params: dict | None = None):
         response = self.client.get(path_or_url, params=params)
@@ -470,6 +482,8 @@ class GoszakupkiSource:
             params["TendersSearch[text]"] = keyword
             queries.append((f"поиск: {keyword}", params, self.config.max_pages_per_keyword))
 
+        stats = CollectionStats()
+        self.last_collection = stats
         seen: dict[str, Tender] = {}
         for label, params, max_pages in queries:
             log.info("Сбор: %s", label)
@@ -478,13 +492,22 @@ class GoszakupkiSource:
                 try:
                     page = self.fetch_listing_page(params, page_number)
                 except Exception as exc:
+                    stats.page_errors += 1
+                    stats.stopped_early = True
                     log.warning("Не удалось получить «%s», страница %d: %s", label, page_number, exc)
                     break
+                stats.pages += 1
+                if page.total is not None and stats.listing_total is None:
+                    stats.listing_total = page.total
+                    stats.expected_pages = math.ceil(page.total / max(1, page.page_size))
                 if not page.tenders:
+                    if stats.expected_pages and page_number < stats.expected_pages:
+                        stats.stopped_early = True
                     break
 
                 first_id = page.tenders[0].external_id
                 if first_id == previous_first:
+                    stats.stopped_early = True
                     log.warning("Страница %d для «%s» повторяется, остановка", page_number, label)
                     break
                 previous_first = first_id
@@ -506,6 +529,7 @@ class GoszakupkiSource:
                         break
                 elif len(page.tenders) < page.page_size:
                     break
+        stats.tenders = len(seen)
         return list(seen.values())
 
     def fetch_detail(self, tender: Tender) -> Tender:

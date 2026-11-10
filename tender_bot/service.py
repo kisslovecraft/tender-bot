@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 import threading
 import time
@@ -11,6 +12,7 @@ from .ai.analyzer import TenderAnalyzer, prefilter
 from .ai.ollama import OllamaClient, OllamaError
 from .config import Config
 from .db import Database
+from .health import HealthMonitor
 from .http import HttpClient
 from .models import Analysis, Tender, TenderResult
 from .report import ReportPaths, build_reports, open_report
@@ -72,6 +74,7 @@ class TenderBotService:
             if config.telegram_enabled
             else None
         )
+        self.health = HealthMonitor(self.db, self.config, self.notifier)
         self.analyzer: TenderAnalyzer | None = None
         self._stop = threading.Event()
 
@@ -123,7 +126,76 @@ class TenderBotService:
         print("Проверка завершена: " + ("OK" if ok else "есть ошибки"))
         return ok
 
+    def _will_recheck(self, tender: Tender, analysis: Analysis) -> bool:
+        if not self.config.ai_detail_recheck or tender.detail_rechecked:
+            return False
+        if tender.detail_loaded:
+            return True
+        return (
+            self.config.fetch_details
+            and analysis.score >= self.config.detail_min_score
+        )
+
+    def _notify_result(
+        self,
+        tender: Tender,
+        analysis: Analysis,
+        no_telegram: bool,
+        stats: RunStats,
+    ) -> bool:
+        if no_telegram or self.notifier is None:
+            return False
+        if analysis.error or analysis.score < self.config.telegram_min_score:
+            return False
+        if is_expired(tender.deadline):
+            return False
+        if self.db.is_notified(tender.source, tender.external_id):
+            return False
+        sent = self.notifier.send_results(
+            [TenderResult(tender=tender, analysis=analysis)]
+        )
+        if not sent:
+            return False
+        self.db.mark_notified([tender])
+        stats.telegram_sent += 1
+        return True
+
     def run_once(
+        self,
+        force: bool = False,
+        no_telegram: bool = False,
+        limit: int | None = None,
+        open_report_after: bool = False,
+    ) -> RunStats:
+        try:
+            return self._run_once(
+                force=force,
+                no_telegram=no_telegram,
+                limit=limit,
+                open_report_after=open_report_after,
+            )
+        except Exception as exc:
+            self._alert_cycle_exception(exc)
+            raise
+
+    def _alert_cycle_exception(self, exc: Exception) -> None:
+        try:
+            self.db.init()
+            if isinstance(exc, OllamaError) and self.db.get_state("alert:ollama"):
+                self.health.write_status(self.config.data_dir / "status.json")
+                return
+            message = f"{type(exc).__name__}: {exc}"
+            self.health.alert_once(
+                "cycle_exception",
+                "❌ <b>Цикл упал с исключением</b>\n"
+                f"<code>{html.escape(message[:1000])}</code>\n"
+                "Подробности в логе.",
+            )
+            self.health.write_status(self.config.data_dir / "status.json")
+        except Exception:
+            log.exception("Не удалось обработать падение цикла")
+
+    def _run_once(
         self,
         force: bool = False,
         no_telegram: bool = False,
@@ -133,7 +205,18 @@ class TenderBotService:
         started = time.monotonic()
         self.config.validate()
         self.db.init()
-        self.ollama.check_model()
+        self.health.check_heartbeat()
+        try:
+            self.ollama.check_model()
+        except OllamaError as exc:
+            self.health.alert_once(
+                "ollama",
+                "❌ <b>Ollama недоступна</b>\n"
+                f"<code>{html.escape(str(exc)[:1000])}</code>\n"
+                "Цикл остановлен, анализ ИИ не выполнялся.",
+            )
+            raise
+        self.health.resolve("ollama")
 
         self.analyzer = TenderAnalyzer(self.ollama, self.config, self.config.criteria_text)
 
@@ -147,12 +230,30 @@ class TenderBotService:
         log.info("Запуск сбора: %s — %s", stats.date_from, stats.date_to)
 
         tenders = self.source.collect(date_from, today)
+        collection = self.source.last_collection
         stats.collected = len(tenders)
         log.info("Собрано уникальных тендеров: %d", stats.collected)
+
+        self.health.check_zero_tenders(stats.collected, collection.listing_total)
+        if stats.collected > 0:
+            self.health.check_collection_drop(
+                stats.collected,
+                collection.pages,
+                collection.listing_total,
+            )
 
         if not tenders:
             stats.duration_sec = time.monotonic() - started
             stats.report_paths = build_reports([], self.config, stats.as_report_dict())
+            self.health.record_success(
+                collected=0,
+                pages=collection.pages,
+                listing_total=collection.listing_total,
+                analyzed=0,
+                failed=0,
+            )
+            self.health.resolve("cycle_exception")
+            self.health.write_status(self.config.data_dir / "status.json")
             return stats
 
         stored: list[Tender] = []
@@ -222,6 +323,13 @@ class TenderBotService:
                     tender.title[:90],
                 )
 
+            if (
+                not analysis.error
+                and analysis.score >= self.config.telegram_min_score
+                and not self._will_recheck(tender, analysis)
+            ):
+                self._notify_result(tender, analysis, no_telegram, stats)
+
         preliminary: list[TenderResult] = []
         for tender in stored:
             analysis = self.db.get_analysis(tender.source, tender.external_id)
@@ -274,6 +382,14 @@ class TenderBotService:
                     result.analysis = new_analysis
                     result.tender.detail_rechecked = True
                     self.db.save_detail(result.tender)
+                    self._notify_result(
+                        result.tender,
+                        result.analysis,
+                        no_telegram,
+                        stats,
+                    )
+
+        self.health.check_ai_errors(stats.analyzed, stats.failed)
 
         final_results = [
             result
@@ -288,20 +404,8 @@ class TenderBotService:
         report_results = final_results[: self.config.report_top_n]
         stats.results = len(final_results)
 
-        if self.notifier is not None and not no_telegram:
-            unnotified: list[TenderResult] = []
-            for result in report_results:
-                if result.analysis.score < self.config.telegram_min_score:
-                    continue
-                if self.db.is_notified(result.tender.source, result.tender.external_id):
-                    continue
-                unnotified.append(result)
-                if len(unnotified) >= self.config.telegram_top_n:
-                    break
-            if unnotified:
-                sent = self.notifier.send_results(unnotified)
-                self.db.mark_notified([result.tender for result in sent])
-                stats.telegram_sent = len(sent)
+        for result in preliminary:
+            self._notify_result(result.tender, result.analysis, no_telegram, stats)
 
         stats.duration_sec = time.monotonic() - started
         stats.report_paths = build_reports(report_results, self.config, stats.as_report_dict())
@@ -314,6 +418,16 @@ class TenderBotService:
                 log.info("Очищено старых записей БД: %d", removed)
         except Exception as exc:
             log.warning("Не удалось очистить старую БД: %s", exc)
+
+        self.health.record_success(
+            collected=stats.collected,
+            pages=collection.pages,
+            listing_total=collection.listing_total,
+            analyzed=stats.analyzed,
+            failed=stats.failed,
+        )
+        self.health.resolve("cycle_exception")
+        self.health.write_status(self.config.data_dir / "status.json")
 
         log.info(
             "Готово за %.1f мин. Подходящих: %d, Telegram: %d",

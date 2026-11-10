@@ -85,3 +85,16 @@ def test_validate_rejects_invalid_limits(config):
         replace(config, schedule_interval_minutes=0).validate()
     with pytest.raises(ValueError, match="LOOKBACK_DAYS"):
         replace(config, lookback_days=-1).validate()
+
+
+def test_validate_rejects_invalid_health_settings(config):
+    with pytest.raises(ValueError, match="HEARTBEAT_STALE_HOURS"):
+        replace(config, heartbeat_stale_hours=0).validate()
+    with pytest.raises(ValueError, match="AI_ERROR_ALERT_RATE"):
+        replace(config, ai_error_alert_rate=1.5).validate()
+    with pytest.raises(ValueError, match="AI_ERROR_ALERT_MIN_SAMPLE"):
+        replace(config, ai_error_alert_min_sample=0).validate()
+    with pytest.raises(ValueError, match="LISTING_DROP_RATIO"):
+        replace(config, listing_drop_ratio=0).validate()
+    with pytest.raises(ValueError, match="LISTING_DROP_MIN_BASELINE"):
+        replace(config, listing_drop_min_baseline=0).validate()

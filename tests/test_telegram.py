@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from tender_bot.models import Analysis, Tender, TenderResult
@@ -50,6 +52,13 @@ def test_format_result_escapes_html(notifier):
     assert "&lt;b&gt;" in text
     assert "&quot;щебень&quot;" in text
     assert "<b>и" not in text
+
+
+def test_format_result_marks_deadline_today(notifier):
+    result = make_result()
+    result.tender.deadline = date.today().strftime("%d.%m.%Y")
+    text = notifier._format_result(result)
+    assert "истекает сегодня" in text
 
 
 def test_send_results_marks_only_sent(notifier, monkeypatch):

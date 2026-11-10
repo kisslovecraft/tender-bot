@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 
+from .documents import normalize_documents
 from .models import Analysis, Tender
 from .textutils import now_iso
 
@@ -49,6 +50,14 @@ CREATE TABLE IF NOT EXISTS tenders (
     analyzed_at TEXT,
     notified_at TEXT,
     PRIMARY KEY (source, external_id)
+);
+"""
+
+CREATE_STATE_TABLE = """
+CREATE TABLE IF NOT EXISTS bot_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -119,6 +128,7 @@ class Database:
 
     def init(self) -> None:
         self.conn.executescript(CREATE_TABLE)
+        self.conn.executescript(CREATE_STATE_TABLE)
         self._ensure_columns()
         self.conn.executescript(INDEXES)
         self.conn.commit()
@@ -234,7 +244,7 @@ class Database:
             detail_loaded=bool(row["detail_loaded"]),
             detail_rechecked=bool(row["detail_rechecked"]),
             lots=_load_json(row["lots_json"], []),
-            documents=_load_json(row["documents_json"], []),
+            documents=normalize_documents(_load_json(row["documents_json"], [])),
             detail_text=row["detail_text"] or "",
             search_query=row["search_query"] or "",
             first_seen_at=row["first_seen_at"] or "",
@@ -406,6 +416,41 @@ class Database:
             "errors": scalar("SELECT COUNT(*) FROM tenders WHERE ai_error != ''"),
             "last_analyzed_at": scalar("SELECT MAX(analyzed_at) FROM tenders"),
         }
+
+    def get_state(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM bot_state WHERE key = ?",
+            (key,),
+        ).fetchone()
+        return row["value"] if row else default
+
+    def set_state(self, key: str, value: str) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO bot_state (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, str(value), now_iso()),
+        )
+        self.conn.commit()
+
+    def delete_state(self, key: str) -> None:
+        self.conn.execute("DELETE FROM bot_state WHERE key = ?", (key,))
+        self.conn.commit()
+
+    def get_states(self, prefix: str = "") -> dict[str, str]:
+        if prefix:
+            rows = self.conn.execute(
+                "SELECT key, value FROM bot_state WHERE key LIKE ? ORDER BY key",
+                (prefix + "%",),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT key, value FROM bot_state ORDER BY key"
+            ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
 
     def cleanup(self, retention_days: int = 30) -> int:
         cutoff = (datetime.now() - timedelta(days=max(1, retention_days))).isoformat(timespec="seconds")

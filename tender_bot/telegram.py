@@ -7,7 +7,7 @@ import time
 import requests
 
 from .models import TenderResult
-from .textutils import truncate
+from .textutils import format_deadline, truncate
 
 log = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class TelegramNotifier:
         url = _escape(tender.url)
         customer = _escape(truncate(tender.customer, 180))
         price = _escape(tender.display_price)
-        deadline = _escape(tender.deadline)
+        deadline = _escape(format_deadline(tender.deadline))
         category = _escape(truncate(analysis.category, 100))
         reason = _escape(truncate(analysis.reason, 350))
 

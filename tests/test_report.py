@@ -27,7 +27,13 @@ def make_result(**overrides) -> TenderResult:
         delivery_place="г. Витебск",
         okrb="08.12.12.100",
         lots=[{"Лот": "1", "Предмет": "Песок"}],
-        documents=[{"name": "ТЗ.pdf", "url": "https://goszakupki.by/get-file?id=1"}],
+        documents=[
+            {
+                "name": "ТЗ.pdf",
+                "info_url": "https://goszakupki.by/single-source/get-file/1?c=detail&f=0",
+                "url": "https://goszakupki.by/single-source/get-file/1?c=detail&f=0&download=1",
+            }
+        ],
     )
     analysis = Analysis(
         score=9,
@@ -75,6 +81,10 @@ def test_build_reports_creates_all_files(config):
     assert "9<span>/10</span>" in html_text
     assert "qwen2.5:7b" in html_text
     assert "ТЗ.pdf" in html_text
+    assert (
+        'href="https://goszakupki.by/single-source/get-file/1?c=detail&amp;f=0&amp;download=1"'
+        in html_text
+    )
     assert "Витебская область" in html_text
 
     data = json.loads(paths.json.read_text(encoding="utf-8"))
@@ -83,6 +93,10 @@ def test_build_reports_creates_all_files(config):
     assert data[0]["title"].startswith("Доставка песка")
     assert data[0]["signals"] == ["песок", "доставка"]
     assert data[0]["documents"][0]["name"] == "ТЗ.pdf"
+    assert data[0]["documents"][0]["url"].endswith("&download=1")
+    assert data[0]["documents"][0]["info_url"] == (
+        "https://goszakupki.by/single-source/get-file/1?c=detail&f=0"
+    )
 
     with paths.csv.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.DictReader(handle, delimiter=";"))
@@ -145,3 +159,28 @@ def test_build_reports_creates_report_dir_from_scratch(config, tmp_path):
     paths = build_reports([], new_config, {"date_to": "09.11.2026", "model": "m"})
     assert paths.html.exists()
     assert new_config.report_dir.is_dir()
+
+
+def test_build_reports_normalizes_legacy_document_urls(config):
+    result = make_result()
+    result.tender.documents = [
+        {
+            "name": "старый-ТЗ.pdf",
+            "url": "https://goszakupki.by/single-source/get-file/9?c=detail&f=0",
+        }
+    ]
+    paths = build_reports([result], config, {"date_to": "09.11.2026", "model": "m"})
+
+    html_text = paths.html.read_text(encoding="utf-8")
+    assert (
+        'href="https://goszakupki.by/single-source/get-file/9?c=detail&amp;f=0&amp;download=1"'
+        in html_text
+    )
+
+    data = json.loads(paths.json.read_text(encoding="utf-8"))
+    document = data[0]["documents"][0]
+    assert document["name"] == "старый-ТЗ.pdf"
+    assert document["info_url"] == (
+        "https://goszakupki.by/single-source/get-file/9?c=detail&f=0"
+    )
+    assert document["url"] == document["info_url"] + "&download=1"

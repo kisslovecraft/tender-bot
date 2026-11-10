@@ -9,6 +9,7 @@ from dataclasses import replace
 from tender_bot import __version__
 from tender_bot.config import Config
 from tender_bot.db import Database
+from tender_bot.health import HealthMonitor, format_status
 from tender_bot.lock import SingleInstanceLock
 from tender_bot.logging_setup import setup_logging
 from tender_bot.service import RunStats, TenderBotService
@@ -26,6 +27,7 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--daemon", action="store_true", help="работать постоянно по расписанию")
     mode.add_argument("--check", action="store_true", help="проверить конфигурацию, Ollama, сайт и Telegram")
     mode.add_argument("--stats", action="store_true", help="показать статистику базы данных")
+    mode.add_argument("--status", action="store_true", help="показать состояние циклов и heartbeat")
     mode.add_argument("--test-telegram", action="store_true", help="отправить тестовое сообщение в Telegram")
 
     parser.add_argument("--force", action="store_true", help="повторно анализировать уже обработанные тендеры")
@@ -69,6 +71,19 @@ def _run_stats(config: Config) -> int:
         print(f"Отправлено в Telegram: {stats['notified']}")
         print(f"Ошибок анализа: {stats['errors']}")
         print(f"Последний анализ: {stats['last_analyzed_at'] or '—'}")
+        return 0
+    finally:
+        db.close()
+
+
+def _run_status(config: Config) -> int:
+    db = Database(config.db_path)
+    try:
+        db.init()
+        health = HealthMonitor(db, config, None)
+        status = health.status()
+        status_path = health.write_status(config.data_dir / "status.json")
+        print(format_status(status, config, status_path))
         return 0
     finally:
         db.close()
@@ -163,7 +178,7 @@ def _run_service(config: Config, args: argparse.Namespace) -> int:
         lock.release()
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
@@ -176,7 +191,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"tender_bot {__version__}")
         return 0
 
-    if not any([args.once, args.daemon, args.check, args.stats, args.test_telegram]):
+    if not any(
+        [args.once, args.daemon, args.check, args.stats, args.status, args.test_telegram]
+    ):
         args.once = True
 
     if args.limit is not None and args.limit < 1:
@@ -193,11 +210,26 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stats:
         return _run_stats(config)
+    if args.status:
+        return _run_status(config)
     if args.test_telegram:
         return _run_test_telegram(config)
     if args.check:
         return _run_check(config)
     return _run_service(config, args)
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("\nОстановлено пользователем.")
+        return 130
+    except SystemExit:
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception("Необработанная ошибка верхнего уровня")
+        return 1
 
 
 if __name__ == "__main__":

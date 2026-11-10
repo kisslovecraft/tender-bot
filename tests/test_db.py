@@ -166,6 +166,41 @@ def test_save_detail_updates_fields_and_json(db):
     assert loaded.detail_rechecked is True
 
 
+def test_get_tender_normalizes_legacy_document_urls(db):
+    tender = db.upsert_tender(make_tender())
+    tender.documents = [
+        {
+            "name": "ТЗ.pdf",
+            "url": "https://goszakupki.by/single-source/get-file/1?c=detail&f=0",
+        }
+    ]
+    tender.detail_loaded = True
+    db.save_detail(tender)
+
+    loaded = db.get_tender(tender.source, tender.external_id)
+    assert loaded is not None
+    document = loaded.documents[0]
+    assert document["info_url"] == (
+        "https://goszakupki.by/single-source/get-file/1?c=detail&f=0"
+    )
+    assert document["url"] == document["info_url"] + "&download=1"
+
+
+def test_state_roundtrip(db):
+    assert db.get_state("missing") is None
+    assert db.get_state("missing", "default") == "default"
+
+    db.set_state("last_success_at", "2026-11-10T08:00:00")
+    assert db.get_state("last_success_at") == "2026-11-10T08:00:00"
+
+    db.set_state("last_success_at", "2026-11-10T09:00:00")
+    assert db.get_state("last_success_at") == "2026-11-10T09:00:00"
+    assert db.get_states("last_") == {"last_success_at": "2026-11-10T09:00:00"}
+
+    db.delete_state("last_success_at")
+    assert db.get_state("last_success_at") is None
+
+
 def test_notification_state(db):
     tender = db.upsert_tender(make_tender())
     assert db.is_notified(tender.source, tender.external_id) is False

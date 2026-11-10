@@ -92,6 +92,19 @@ def format_date_ru(value: date | None) -> str:
     return value.strftime("%d.%m.%Y") if value else ""
 
 
+def format_deadline(value: str | None, today: date | None = None) -> str:
+    """Keep the site's deadline text (including time) and mark today's deadline."""
+    text = clean_text(value)
+    if not text:
+        return ""
+    if "истекает сегодня" in text.lower():
+        return text
+    parsed = parse_date(text)
+    if parsed is not None and parsed == (today or date.today()):
+        return f"{text} — истекает сегодня"
+    return text
+
+
 def truncate(value: str | None, limit: int) -> str:
     text = clean_text(value)
     if limit <= 0 or len(text) <= limit:

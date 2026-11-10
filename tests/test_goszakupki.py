@@ -104,8 +104,46 @@ def test_parse_detail_real_page(detail_html):
     assert detail.okrb == "27.32.13.723"
     assert len(detail.lots) >= 1
     assert len(detail.documents) == 1
-    assert detail.documents[0]["url"].startswith("https://goszakupki.by/")
+    document = detail.documents[0]
+    assert document["name"] == "zayavka-na-pokupku-kabel-vvg-utp-osv055_1794239433.pdf"
+    assert document["info_url"] == (
+        "https://goszakupki.by/single-source/get-file/3824646?c=detail&f=0"
+    )
+    assert document["url"] == document["info_url"] + "&download=1"
     assert detail.detail_text
+
+
+def test_extract_documents_builds_download_urls():
+    html = """
+    <html><body>
+      <a class="modal-link" href="/single-source/get-file/1?c=detail&amp;f=0">file.pdf</a>
+      <a class="modal-link" href="/marketing/get-file/2?c=detail&amp;f=0&amp;download=1">
+        already.doc
+      </a>
+      <a class="modal-link" href="/request/get-file/3">plain.txt</a>
+    </body></html>
+    """
+    detail = parse_detail(
+        html,
+        "https://goszakupki.by/single-source/view/1",
+        BASE_URL,
+    )
+    documents = {document["name"]: document for document in detail.documents}
+
+    file_document = documents["file.pdf"]
+    assert file_document["info_url"] == (
+        "https://goszakupki.by/single-source/get-file/1?c=detail&f=0"
+    )
+    assert file_document["url"] == file_document["info_url"] + "&download=1"
+
+    already_document = documents["already.doc"]
+    assert already_document["url"] == (
+        "https://goszakupki.by/marketing/get-file/2?c=detail&f=0&download=1"
+    )
+
+    plain_document = documents["plain.txt"]
+    assert plain_document["info_url"] == "https://goszakupki.by/request/get-file/3"
+    assert plain_document["url"] == plain_document["info_url"]
 
 
 def test_merge_detail_overrides_only_non_empty_values():

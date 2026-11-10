@@ -7,6 +7,7 @@ import pytest
 from tender_bot.textutils import (
     clean_text,
     contains_any,
+    format_deadline,
     format_price,
     is_expired,
     normalize_text,
@@ -70,6 +71,19 @@ def test_is_expired():
     assert is_expired("09.11.2026", today) is False
     assert is_expired("10.11.2026", today) is False
     assert is_expired("", today) is False
+
+
+def test_format_deadline_keeps_time_and_marks_today():
+    today = date(2026, 11, 10)
+    assert format_deadline("10.11.2026 15:30", today) == (
+        "10.11.2026 15:30 — истекает сегодня"
+    )
+    assert format_deadline("10.11.2026", today) == "10.11.2026 — истекает сегодня"
+    assert format_deadline("11.11.2026 09:00", today) == "11.11.2026 09:00"
+    assert format_deadline("", today) == ""
+    assert format_deadline("10.11.2026 — истекает сегодня", today) == (
+        "10.11.2026 — истекает сегодня"
+    )
 
 
 def test_truncate():
