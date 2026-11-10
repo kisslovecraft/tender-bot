@@ -48,6 +48,7 @@ def build_config(tmp_path: Path, **overrides) -> Config:
         telegram_chat_id="",
         telegram_min_score=7,
         telegram_top_n=20,
+        telegram_send_report="changes",
         heartbeat_stale_hours=12,
         ai_error_alert_rate=0.10,
         ai_error_alert_min_sample=10,

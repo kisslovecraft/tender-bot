@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import logging
 import time
+from pathlib import Path
 
 import requests
 
@@ -45,12 +46,44 @@ class TelegramNotifier:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
+        last_error = self._post_with_retry("/sendMessage", json=payload)
+        if last_error:
+            raise TelegramError(f"не удалось отправить сообщение: {last_error}")
+
+    def send_document(self, path: Path, caption: str = "") -> None:
+        """Send a file (e.g. the HTML digest) with a short caption."""
+        with open(path, "rb") as handle:
+            response, data = self._post_file(
+                "/sendDocument",
+                files={"document": (path.name, handle, "text/html")},
+                data={
+                    "chat_id": self.chat_id,
+                    "caption": caption[:1024],
+                    "parse_mode": "HTML",
+                },
+            )
+            if response.status_code == 429:
+                retry_after = 5
+                try:
+                    retry_after = int(data.get("parameters", {}).get("retry_after", 5))
+                except (TypeError, ValueError):
+                    pass
+                log.warning("Telegram 429 при отправке файла, пауза %d с", retry_after)
+                time.sleep(max(1, retry_after))
+                raise TelegramError("429")
+            if not data.get("ok"):
+                raise TelegramError(
+                    str(data.get("description", "неизвестная ошибка"))
+                )
+
+    def _post_with_retry(self, path: str, json: dict) -> str:
+        """POST JSON with retries; returns empty string on success, else last error."""
         last_error = ""
         for attempt in range(1, 4):
             try:
                 response = self.session.post(
-                    self.base_url + "/sendMessage",
-                    json=payload,
+                    self.base_url + path,
+                    json=json,
                     timeout=self.timeout,
                 )
                 data = response.json()
@@ -78,9 +111,40 @@ class TelegramNotifier:
                     continue
                 break
 
-            return
+            return ""
 
-        raise TelegramError(f"не удалось отправить сообщение: {last_error}")
+        return last_error
+
+    def _post_file(
+        self, path: str, *, files: dict, data: dict
+    ) -> tuple[requests.Response, dict]:
+        """POST multipart with retries; returns (response, json) on non-429."""
+        for attempt in range(1, 4):
+            try:
+                response = self.session.post(
+                    self.base_url + path,
+                    data=data,
+                    files=files,
+                    timeout=self.timeout,
+                )
+                parsed = response.json()
+                if response.status_code == 429:
+                    retry_after = 5
+                    try:
+                        retry_after = int(
+                            parsed.get("parameters", {}).get("retry_after", 5)
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                    log.warning("Telegram 429, пауза %d с", retry_after)
+                    time.sleep(max(1, retry_after))
+                    continue
+                return response, parsed
+            except (requests.RequestException, ValueError, OSError) as exc:
+                log.warning("Ошибка отправки файла (попытка %d/3): %s", attempt, exc)
+                if attempt < 3:
+                    time.sleep(min(5, attempt * 2))
+        raise TelegramError("не удалось отправить файл")
 
     def _format_result(self, result: TenderResult) -> str:
         tender = result.tender

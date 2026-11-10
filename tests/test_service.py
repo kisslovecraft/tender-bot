@@ -173,6 +173,105 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
     assert service._will_recheck(high, make_analysis(score=10)) is False
 
 
+class DigestNotifier(FakeNotifier):
+    def __init__(self, fail: bool = False):
+        super().__init__(fail=fail)
+        self.documents: list[tuple[str, str]] = []
+
+    def send_document(self, path, caption=""):
+        if self.fail:
+            raise RuntimeError("file send failed")
+        self.documents.append((str(path), caption))
+
+
+def test_send_digest_sends_only_when_changed(config, db, tmp_path):
+    import tender_bot.service as service_module
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    def make_result_repr(tender):
+        return TenderResult(tender=tender, analysis=make_analysis())
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(config, telegram_send_report="changes")
+    service.config = replace(service.config, report_dir=tmp_path / "reports")
+
+    stats = service_module.RunStats(
+        collected=10,
+        new_count=2,
+        skipped=1,
+        results=2,
+        telegram_sent=1,
+        model="m",
+    )
+    results = [make_result_repr(make_tender(external_id="auc1"))]
+    first = make_result_repr(make_tender(external_id="auc2"))
+
+    stats.report_paths = build_reports(results, service.config, stats.as_report_dict())
+
+    # First run: no state -> sent because hash differs
+    service._send_digest(stats, results, no_telegram=False)
+    assert len(notifier.documents) >= 1
+    sent_hash = db.get_state("digest_hash")
+    assert sent_hash
+
+    # Same content again: skip
+    before = len(notifier.documents)
+    service._send_digest(stats, results, no_telegram=False)
+    assert len(notifier.documents) == before
+
+    # Content changed: send again
+    stats.report_paths = build_reports(
+        [first, results[0]], service.config, stats.as_report_dict()
+    )
+    service._send_digest(stats, results, no_telegram=False)
+    assert len(notifier.documents) == before + 1
+    assert db.get_state("digest_hash") != sent_hash
+
+
+def test_send_digest_never_raises(config, db, tmp_path):
+    import tender_bot.service as service_module
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier(fail=True)
+    service = make_service(config, db, notifier)
+    service.config = replace(config, telegram_send_report="always")
+
+    stats = service_module.RunStats(
+        collected=5,
+        new_count=1,
+        results=1,
+        model="m",
+    )
+    service.config = replace(service.config, report_dir=tmp_path / "reports")
+    from tender_bot.models import TenderResult
+
+    stats.report_paths = build_reports(
+        [TenderResult(tender=make_tender(), analysis=make_analysis())],
+        service.config,
+        stats.as_report_dict(),
+    )
+
+    service._send_digest(stats, [], no_telegram=False)  # must not raise
+    assert db.get_state("digest_sent_at") is None  # failed -> not recorded
+
+
+def test_send_digest_respects_no_telegram(config, db):
+    import tender_bot.service as service_module
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    stats = service_module.RunStats(results=1, model="m")
+
+    service._send_digest(stats, [], no_telegram=True)
+    assert notifier.documents == []
+
+    service.notifier = None
+    service._send_digest(stats, [], no_telegram=False)
+    assert notifier.documents == []
+
+
 def test_skip_reason_kind_classifies_prefilter_reasons():
     from tender_bot.service import skip_reason_kind
 

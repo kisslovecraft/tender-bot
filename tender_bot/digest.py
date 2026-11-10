@@ -1,0 +1,117 @@
+"""HTML digest for Telegram: when to send reports/latest.html and how to caption it.
+
+The digest is self-contained HTML (reports/latest.html) sent as a document after
+each cycle. Rules:
+
+- ``always``: send after every cycle that produces a report.
+- ``changes`` (default): send when the report content changed since the last
+  digest, plus at least once per day in the morning (from 08:00) regardless.
+- ``daily``: send at most once per day.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from datetime import date, datetime, time
+from pathlib import Path
+
+from .textutils import parse_date, truncate
+
+log = logging.getLogger(__name__)
+
+MORNING_HOUR = 8
+URGENT_DAYS = 3
+
+
+def report_fingerprint(path: Path) -> str:
+    """Stable content hash of the report, ignoring the generated timestamp.
+
+    Uses only the ``<main>`` block so an unchanged tender set produces the same
+    fingerprint even though the header says "Сформировано: <time>".
+    """
+    text = path.read_text(encoding="utf-8")
+    start = text.find("<main>")
+    end = text.find("</main>")
+    body = text[start:end] if 0 <= start < end else text
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _parse_sent_at(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).date()
+    except (TypeError, ValueError):
+        return None
+
+
+def should_send_digest(
+    *,
+    mode: str,
+    last_sent_at: str | None,
+    last_hash: str | None,
+    current_hash: str,
+    now: datetime | None = None,
+) -> tuple[bool, str]:
+    """Decide whether to send the digest. Returns (send, reason)."""
+    now = now or datetime.now()
+    if mode == "always":
+        return True, "always"
+    sent_date = _parse_sent_at(last_sent_at)
+    if mode == "daily":
+        if sent_date is None or sent_date < now.date():
+            return True, "ежедневная отправка"
+        return False, "сегодня уже отправлено"
+    # mode == "changes"
+    if last_hash != current_hash:
+        return True, "отчёт изменился"
+    if sent_date is None or sent_date < now.date():
+        if now.time() >= time(MORNING_HOUR):
+            return True, "ежедневная отправка (утро)"
+        return False, "изменений нет, ежедневная отправка ещё не наступила"
+    return False, "без изменений"
+
+
+def count_urgent(
+    results: list,
+    *,
+    urgent_days: int = URGENT_DAYS,
+    today: date | None = None,
+) -> int:
+    """Count results with a deadline within urgent_days from today."""
+    today = today or date.today()
+    count = 0
+    for result in results:
+        parsed = parse_date(getattr(result.tender, "deadline", ""))
+        if parsed is None:
+            continue
+        days = (parsed - today).days
+        if 0 <= days <= urgent_days:
+            count += 1
+    return count
+
+
+def build_digest_caption(stats: dict, results: list, urgent_count: int | None = None) -> str:
+    """2-3 line caption for the digest document."""
+    results_count = int(stats.get("results") or 0)
+    new_count = int(stats.get("new_count") or 0)
+    skipped = int(stats.get("skipped") or 0)
+    telegram_sent = int(stats.get("telegram_sent") or 0)
+    if urgent_count is None:
+        urgent_count = count_urgent(results)
+
+    lines = [
+        f"📋 <b>{results_count}</b> подходящих тендеров — из них новых: {new_count}",
+        f"⏳ Срочных (до {URGENT_DAYS} дн.): {urgent_count} · 📨 в Telegram: {telegram_sent}",
+        f"Отсеяно без ИИ: {skipped} (очевидно неподходящие, не теряются) — "
+        "подробности в файле.",
+    ]
+    return "\n".join(lines)
+
+
+def trim_caption(caption: str, limit: int = 1024) -> str:
+    text = (caption or "").strip()
+    if len(text) <= limit:
+        return text
+    return truncate(text, limit)

@@ -83,6 +83,7 @@ class Config:
     telegram_chat_id: str
     telegram_min_score: int
     telegram_top_n: int
+    telegram_send_report: str
 
     heartbeat_stale_hours: int
     ai_error_alert_rate: float
@@ -143,6 +144,7 @@ class Config:
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_min_score=_int(os.getenv("TELEGRAM_MIN_SCORE"), 7),
             telegram_top_n=_int(os.getenv("TELEGRAM_TOP_N"), 20),
+            telegram_send_report=os.getenv("TELEGRAM_SEND_REPORT", "changes").strip().lower(),
             heartbeat_stale_hours=_int(os.getenv("HEARTBEAT_STALE_HOURS"), 12),
             ai_error_alert_rate=_float(os.getenv("AI_ERROR_ALERT_RATE"), 0.10),
             ai_error_alert_min_sample=_int(os.getenv("AI_ERROR_ALERT_MIN_SAMPLE"), 10),
@@ -188,6 +190,11 @@ class Config:
             raise ValueError("DETAIL_MIN_SCORE должен быть от 0 до 10")
         if not 0 <= self.telegram_min_score <= 10:
             raise ValueError("TELEGRAM_MIN_SCORE должен быть от 0 до 10")
+        if self.telegram_send_report not in {"always", "changes", "daily"}:
+            raise ValueError(
+                "TELEGRAM_SEND_REPORT должен быть always, changes или daily; "
+                f"получено: {self.telegram_send_report!r}"
+            )
         if self.request_delay < 0:
             raise ValueError("REQUEST_DELAY_SECONDS должен быть >= 0")
         if self.max_retries < 1:

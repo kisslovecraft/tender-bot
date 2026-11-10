@@ -85,3 +85,80 @@ def test_send_results_continues_after_error(notifier, monkeypatch):
     monkeypatch.setattr(notifier, "send_message", fake_send)
     sent = notifier.send_results([make_result(), make_result()])
     assert len(sent) == 1
+
+
+class FakeResponse:
+    def __init__(self, status_code: int = 200, ok: bool = True, description: str = ""):
+        self.status_code = status_code
+        self._ok = ok
+        self._description = description
+
+    def json(self):
+        return {"ok": self._ok, "description": self._description}
+
+
+class FakeSession:
+    def __init__(self, status_code: int = 200, ok: bool = True, description: str = ""):
+        self.posts: list[tuple[str, dict]] = []
+        self.resp = FakeResponse(status_code, ok, description)
+
+    def post(self, url, **kwargs):
+        self.posts.append((url, kwargs))
+        return self.resp
+
+
+def test_send_document_posts_multipart(monkeypatch, tmp_path):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession()
+    notifier.session = session  # type: ignore[assignment]
+
+    path = tmp_path / "latest.html"
+    path.write_text("<html>дайджест</html>", encoding="utf-8")
+    notifier.send_document(path, "Сводка")
+
+    url, kwargs = session.posts[0]
+    assert url.endswith("/sendDocument")
+    assert kwargs["data"]["chat_id"] == "42"
+    assert kwargs["data"]["caption"] == "Сводка"
+    assert kwargs["data"]["parse_mode"] == "HTML"
+    assert kwargs["files"]["document"][0] == "latest.html"
+    assert kwargs["files"]["document"][2] == "text/html"
+
+
+def test_send_document_raises_on_rejection(monkeypatch, tmp_path):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    notifier.session = FakeSession(ok=False, description="file too big")
+
+    path = tmp_path / "latest.html"
+    path.write_text("<html>x</html>", encoding="utf-8")
+
+    with pytest.raises(TelegramError, match="file too big"):
+        notifier.send_document(path, "Сводка")
+
+
+def test_send_document_retries_after_429(monkeypatch, tmp_path):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+
+    class FlakySession(FakeSession):
+        def __init__(self):
+            self.posts = []
+            self.calls = 0
+
+        def post(self, url, **kwargs):
+            self.posts.append((url, kwargs))
+            self.calls += 1
+            if self.calls == 1:
+                return FakeResponse(status_code=429, ok=False)
+            return FakeResponse(status_code=200, ok=True)
+
+    session = FlakySession()
+    notifier.session = session  # type: ignore[assignment]
+
+    path = tmp_path / "latest.html"
+    path.write_text("<html>x</html>", encoding="utf-8")
+    notifier.send_document(path, "Сводка")
+
+    assert len(session.posts) == 2

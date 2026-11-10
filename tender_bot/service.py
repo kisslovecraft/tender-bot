@@ -12,6 +12,12 @@ from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
 from .ai.ollama import OllamaClient, OllamaError
 from .config import Config
 from .db import Database
+from .digest import (
+    build_digest_caption,
+    count_urgent,
+    report_fingerprint,
+    should_send_digest,
+)
 from .health import HealthMonitor
 from .http import HttpClient
 from .models import Analysis, Tender, TenderResult
@@ -235,6 +241,51 @@ class TenderBotService:
         stats.telegram_sent += 1
         return True
 
+    def _send_digest(
+        self,
+        stats: RunStats,
+        report_results: list[TenderResult],
+        no_telegram: bool,
+    ) -> None:
+        """Send reports/latest.html per TELEGRAM_SEND_REPORT rules.
+
+        Any failure is logged but never crashes the cycle.
+        """
+        if no_telegram or self.notifier is None:
+            return
+        try:
+            if stats.report_paths is None:
+                return
+            path = stats.report_paths.latest_html
+            if not path.exists():
+                log.warning("Дайджест не отправлен: нет файла %s", path)
+                return
+            current_hash = report_fingerprint(path)
+            send, reason = should_send_digest(
+                mode=self.config.telegram_send_report,
+                last_sent_at=self.db.get_state("digest_sent_at"),
+                last_hash=self.db.get_state("digest_hash"),
+                current_hash=current_hash,
+            )
+            if not send:
+                log.info("Дайджест не отправлен: %s", reason)
+                return
+            caption = build_digest_caption(
+                stats.as_report_dict(),
+                report_results,
+                urgent_count=count_urgent(report_results),
+            )
+            self.notifier.send_document(path, caption)
+            self.db.set_state("digest_sent_at", now_iso())
+            self.db.set_state("digest_hash", current_hash)
+            log.info(
+                "Telegram: отправлен HTML-дайджест (%d тендеров, причина: %s)",
+                len(report_results),
+                reason,
+            )
+        except Exception as exc:
+            log.warning("Не удалось отправить HTML-дайджест: %s", exc)
+
     def run_once(
         self,
         force: bool = False,
@@ -333,6 +384,7 @@ class TenderBotService:
         if not tenders:
             stats.duration_sec = time.monotonic() - started
             stats.report_paths = build_reports([], self.config, stats.as_report_dict())
+            self._send_digest(stats, [], no_telegram)
             self.health.record_success(
                 collected=0,
                 pages=collection.pages,
@@ -537,6 +589,7 @@ class TenderBotService:
 
         stats.duration_sec = time.monotonic() - started
         stats.report_paths = build_reports(report_results, self.config, stats.as_report_dict())
+        self._send_digest(stats, report_results, no_telegram)
         if open_report_after or self.config.open_report:
             open_report(stats.report_paths.html)
 
