@@ -345,17 +345,29 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
     )
 
 
-def prefilter(tender: Tender, config: Config) -> tuple[bool, str]:
-    """Cheap local filter for obviously unsuitable or expired tenders."""
+def prefilter(
+    tender: Tender,
+    config: Config,
+    *,
+    check_status: bool = True,
+    check_expiry: bool = True,
+) -> tuple[bool, str]:
+    """Cheap local filter for obviously unsuitable or expired tenders.
+
+    ``check_status`` and ``check_expiry`` default to the production behavior.
+    The goldset evaluation turns them off to measure relevance, but negative
+    keywords are always applied.
+    """
     if not config.prefilter_enabled:
         return False, ""
 
-    status = normalize_text(tender.status)
-    for bad_status in config.skip_status_keywords:
-        if normalize_text(bad_status) in status:
-            return True, f"статус «{tender.status}»"
+    if check_status:
+        status = normalize_text(tender.status)
+        for bad_status in config.skip_status_keywords:
+            if normalize_text(bad_status) in status:
+                return True, f"статус «{tender.status}»"
 
-    if is_expired(tender.deadline):
+    if check_expiry and is_expired(tender.deadline):
         return True, f"срок подачи истёк ({tender.deadline})"
 
     text = " ".join([tender.title, tender.procedure])
