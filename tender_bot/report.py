@@ -327,24 +327,89 @@ def _funnel_html(stats: dict) -> str:
     return f'<div class="funnel">{paragraphs}{skipped_html}</div>'
 
 
-def _topic_filter_buttons(
-    results: list[TenderResult], initial_topic: str | None
-) -> str:
+def _filter_radios(initial_topic: str | None) -> str:
+    """Hidden radio inputs (direct children of <main>): topic + score groups.
+
+    The topic/score filters are implemented in pure CSS (:checked + general
+    sibling selectors), so they work in any browser even when JavaScript is
+    disabled (e.g. in-app HTML viewers on phones). Clicking a <label for=...>
+    toggles the hidden radio natively.
+    """
+    checked_topic = [initial_topic] if initial_topic in TOPIC_ORDER else ["all"]
+    radios = []
+    for topic in ("all",) + TOPIC_ORDER:
+        radio = (
+            f'<input type="radio" class="fradio" name="ftopic" id="ftopic-{topic}" '
+            f'{"checked" if topic in checked_topic else ""}>'
+        )
+        radios.append(radio)
+    for score in ("all", "9", "7", "6"):
+        radios.append(
+            f'<input type="radio" class="fradio" name="fscore" id="fscore-{score}" '
+            f'{"checked" if score == "all" else ""}>'
+        )
+    return "".join(radios)
+
+
+def _filter_topics_labels(results: list[TenderResult], initial_topic: str | None) -> str:
     counts: dict[str, int] = {topic: 0 for topic in TOPIC_ORDER}
     for result in results:
         counts[assign_topic(result)] += 1
 
-    parts = [
-        f'<button type="button" data-topic-filter="all" '
-        f'class="{"active" if not initial_topic else ""}">Все темы · {len(results)}</button>'
+    labels = [
+        f'<label class="btn" for="ftopic-all">Все темы · {len(results)}</label>'
     ]
     for topic in TOPIC_ORDER:
-        active = " active" if initial_topic == topic else ""
-        parts.append(
-            f'<button type="button" data-topic-filter="{topic}" '
-            f'class="{active}">{_TOPIC_SHORT_LABELS[topic]} · {counts[topic]}</button>'
+        labels.append(
+            f'<label class="btn" for="ftopic-{topic}">'
+            f"{_TOPIC_SHORT_LABELS[topic]} · {counts[topic]}</label>"
         )
-    return "".join(parts)
+    return "".join(labels)
+
+
+def _filter_css() -> str:
+    """Pure-CSS rules that show only the cards selected by the radios.
+
+    Cards are hidden by default and shown when the checked topic and score
+    radios match them (intersection). Works without any JavaScript.
+    """
+    topics = (
+        ("all", ""),
+        ("railway", 'data-topic="railway"'),
+        ("construction", 'data-topic="construction"'),
+        ("equipment", 'data-topic="equipment"'),
+    )
+    scores = (
+        ("all", ()),
+        ("9", ('data-score="9"', 'data-score="10"')),
+        ("7", ('data-score="7"', 'data-score="8"')),
+        ("6", ('data-score="6"',)),
+    )
+    lines = ["#cards .card { display: none; }"]
+    for tkey, tattr in topics:
+        for skey, sattrs in scores:
+            prefix = f"#ftopic-{tkey}:checked ~ #fscore-{skey}:checked ~ #cards .card"
+            if tattr and sattrs:
+                selectors = [f"{prefix}[{tattr}][{sa}]" for sa in sattrs]
+            elif tattr:
+                selectors = [f"{prefix}[{tattr}]"]
+            elif sattrs:
+                selectors = [f"{prefix}[{sa}]" for sa in sattrs]
+            else:
+                selectors = [prefix]
+            lines.append((", ".join(selectors) + " { display: block; }"))
+
+    for key in ("railway", "construction", "equipment"):
+        lines.append(
+            f'#ftopic-{key}:checked ~ .toolbar label[for="ftopic-{key}"] '
+            "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
+        )
+    for key in ("9", "7", "6"):
+        lines.append(
+            f'#fscore-{key}:checked ~ .toolbar label[for="fscore-{key}"] '
+            "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
+        )
+    return "\n    ".join(lines)
 
 
 def _render_html(
@@ -363,7 +428,13 @@ def _render_html(
             '<div class="empty">Подходящих тендеров не найдено. '
             "Попробуйте увеличить период или изменить criteria.txt.</div>"
         )
-    topic_buttons = _topic_filter_buttons(results, initial_topic)
+    topic_buttons = _filter_topics_labels(results, initial_topic)
+    filter_radios = _filter_radios(initial_topic)
+    score_labels = "".join(
+        f'<label class="btn" for="fscore-{key}">{label}</label>'
+        for key, label in (("all", "Все"), ("9", "9–10"), ("7", "7–8"), ("6", "6"))
+    )
+    filter_css = _filter_css()
 
     errors = stats.get("errors") or []
     errors_html = ""
@@ -455,7 +526,8 @@ def _render_html(
       font-size: 14px;
       background: #fff;
     }}
-    .toolbar button {{
+    .toolbar .btn {{
+      display: inline-block;
       padding: 9px 13px;
       border: 1px solid var(--line);
       border-radius: 9px;
@@ -463,10 +535,13 @@ def _render_html(
       color: var(--text);
       cursor: pointer;
       font-size: 13px;
+      user-select: none;
       touch-action: manipulation;
       -webkit-tap-highlight-color: transparent;
     }}
-    .toolbar button.active {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
+    .toolbar .btn:hover {{ border-color: var(--accent); }}
+    .fradio {{ position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; }}
+    {filter_css}
     .card {{
       background: var(--card);
       border: 1px solid var(--line);
@@ -563,8 +638,8 @@ def _render_html(
       header {{ padding: 20px 14px; }}
       main {{ padding: 14px; }}
       .toolbar input {{ flex: 1 1 100%; min-width: 0; }}
-      .toolbar button {{ flex: 1 1 auto; min-width: 0; padding: 11px 8px; font-size: 13px; }}
-      .toolbar [data-topic-filter] {{ flex-basis: 46%; }}
+      .toolbar .btn {{ flex: 1 1 auto; min-width: 0; padding: 11px 8px; font-size: 13px; }}
+      .toolbar label[for^="ftopic-"] {{ flex-basis: 46%; }}
       .card-head {{
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);
@@ -603,12 +678,10 @@ def _render_html(
 </header>
 <main>
   {_funnel_html(stats)}
+  {filter_radios}
   <div class="toolbar">
     <input id="search" type="search" placeholder="Поиск по названию, заказчику, причине, категории...">
-    <button type="button" data-score-filter="all" class="active">Все</button>
-    <button type="button" data-score-filter="9">9–10</button>
-    <button type="button" data-score-filter="7">7–8</button>
-    <button type="button" data-score-filter="6">6</button>
+    {score_labels}
     {topic_buttons}
   </div>
   {errors_html}
@@ -620,47 +693,18 @@ def _render_html(
   </footer>
 </main>
 <script>
+  // Filters (темы и оценка) работают на чистом CSS через radio + :checked.
+  // Здесь только живой текстовый поиск поверх выбранного фильтра: без JS
+  // файл тоже полностью рабочий.
   const cards = Array.from(document.querySelectorAll('.card'));
   const search = document.getElementById('search');
-  let scoreFilter = 'all';
-  let topicFilter = '{initial_topic or "all"}';
-
-  function applyFilters() {{
+  search.addEventListener('input', () => {{
     const query = (search.value || '').toLowerCase().trim();
     for (const card of cards) {{
       const text = card.dataset.text || '';
-      const score = parseInt(card.dataset.score || '0', 10);
-      const topic = card.dataset.topic || '';
-      let visible = text.includes(query);
-      if (scoreFilter === '9') visible = visible && score >= 9;
-      else if (scoreFilter === '7') visible = visible && score >= 7 && score <= 8;
-      else if (scoreFilter === '6') visible = visible && score === 6;
-      if (topicFilter !== 'all') visible = visible && topic === topicFilter;
-      card.style.display = visible ? '' : 'none';
-    }}
-  }}
-
-  search.addEventListener('input', applyFilters);
-  document.addEventListener('click', (event) => {{
-    const topicBtn = event.target.closest && event.target.closest('[data-topic-filter]');
-    if (topicBtn) {{
-      topicFilter = topicBtn.dataset.topicFilter;
-      document.querySelectorAll('[data-topic-filter]').forEach((item) => {{
-        item.classList.toggle('active', item === topicBtn);
-      }});
-      applyFilters();
-      return;
-    }}
-    const scoreBtn = event.target.closest && event.target.closest('[data-score-filter]');
-    if (scoreBtn) {{
-      scoreFilter = scoreBtn.dataset.scoreFilter;
-      document.querySelectorAll('[data-score-filter]').forEach((item) => {{
-        item.classList.toggle('active', item === scoreBtn);
-      }});
-      applyFilters();
+      card.style.display = (query && !text.includes(query)) ? 'none' : '';
     }}
   }});
-  applyFilters();
 </script>
 </body>
 </html>

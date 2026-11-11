@@ -401,9 +401,10 @@ def test_send_digest_sends_per_topic_files(config, db, tmp_path):
         assert "Укладка рельсов" in text
         assert "Аренда экскаватора" in text
         assert "Текущий ремонт кровли" in text
-        # ... but opens with its own topic filter preset.
-        m = text.split("let topicFilter = ")[1].split(";")[0]
-        presets[thread] = m.strip("\"'")
+        # ... but opens with its own topic filter radio pre-checked (pure CSS).
+        for topic in ("railway", "construction", "equipment"):
+            if f'id="ftopic-{topic}"' in text and ' checked' in text.split(f'id="ftopic-{topic}"')[1][:12]:
+                presets[thread] = topic
         assert "data-topic=\"railway\"" in text
     assert presets[2] == "railway"
     assert presets[4] == "construction"
