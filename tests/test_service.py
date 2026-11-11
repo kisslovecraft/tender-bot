@@ -394,19 +394,26 @@ def test_send_digest_sends_per_topic_files(config, db, tmp_path):
     threads = {thread for _, _, thread in notifier.documents}
     assert threads == {2, 4, 6}
 
-    contents: dict[int | None, str] = {}
+    presets: dict[int | None, str] = {}
     for path, _, thread in notifier.documents:
-        contents[thread] = Path(path).read_text(encoding="utf-8")
-    assert "Укладка рельсов" in contents[2]
-    assert "Аренда экскаватора" not in contents[2]
-    assert "Текущий ремонт кровли" in contents[4]
-    assert "Аренда экскаватора" in contents[6]
+        text = Path(path).read_text(encoding="utf-8")
+        # Each topic gets the FULL report ...
+        assert "Укладка рельсов" in text
+        assert "Аренда экскаватора" in text
+        assert "Текущий ремонт кровли" in text
+        # ... but opens with its own topic filter preset.
+        m = text.split("let topicFilter = ")[1].split(";")[0]
+        presets[thread] = m.strip("\"'")
+        assert "data-topic=\"railway\"" in text
+    assert presets[2] == "railway"
+    assert presets[4] == "construction"
+    assert presets[6] == "equipment"
 
     for topic in ("railway", "construction", "equipment"):
         assert db.get_state(f"digest_hash:{topic}")
 
 
-def test_send_digest_skips_unchanged_topics(config, db, tmp_path):
+def test_send_digest_synchronizes_all_topics(config, db, tmp_path):
     import tender_bot.service as service_module
     from tender_bot.models import TenderResult
     from tender_bot.report import build_reports
@@ -436,23 +443,22 @@ def test_send_digest_skips_unchanged_topics(config, db, tmp_path):
         [rail, construction], service.config, stats.as_report_dict()
     )
 
+    # Topics share one full report, so they stay in sync: first run sends all.
     service._send_digest(stats, [rail, construction], no_telegram=False)
     assert len(notifier.documents) == 2
 
-    # Same content: nothing resent.
+    # Same full content: nothing resent.
     service._send_digest(stats, [rail, construction], no_telegram=False)
     assert len(notifier.documents) == 2
 
-    # Only the railway topic changed -> only its file is resent.
+    # One tender added to the railway -> full content changed -> both topics
+    # with tenders get the updated file.
     rail2 = result("rail2", "ЖД-работы", "Замена шпал")
     stats.report_paths = build_reports(
         [rail, rail2, construction], service.config, stats.as_report_dict()
     )
     service._send_digest(stats, [rail, rail2, construction], no_telegram=False)
-    assert len(notifier.documents) == 3
-
-    threads_resent = [thread for _, _, thread in notifier.documents[2:]]
-    assert threads_resent == [2]
+    assert len(notifier.documents) == 4
 
 
 def test_send_digest_respects_no_telegram(config, db):

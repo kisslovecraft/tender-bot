@@ -17,8 +17,16 @@ from .digest import URGENT_DAYS
 from .documents import normalize_documents
 from .models import TenderResult
 from .textutils import clean_text, format_deadline, parse_date, truncate
+from .topics import TOPIC_ORDER, assign_topic
 
 log = logging.getLogger(__name__)
+
+# Short labels used on the in-page filter buttons.
+_TOPIC_SHORT_LABELS = {
+    "railway": "🚂 Железка",
+    "construction": "🏗 Стройка",
+    "equipment": "🚜 Техника",
+}
 
 
 @dataclass
@@ -195,7 +203,7 @@ def _card_html(result: TenderResult) -> str:
     ).lower()
 
     return f"""
-    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}">
+    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}" data-topic="{assign_topic(result)}">
       <div class="card-head">
         <div class="score">{score}<span>/10</span></div>
         <h2>{title_html}</h2>
@@ -319,18 +327,43 @@ def _funnel_html(stats: dict) -> str:
     return f'<div class="funnel">{paragraphs}{skipped_html}</div>'
 
 
+def _topic_filter_buttons(
+    results: list[TenderResult], initial_topic: str | None
+) -> str:
+    counts: dict[str, int] = {topic: 0 for topic in TOPIC_ORDER}
+    for result in results:
+        counts[assign_topic(result)] += 1
+
+    parts = [
+        f'<button type="button" data-topic-filter="all" '
+        f'class="{"active" if not initial_topic else ""}">Все темы · {len(results)}</button>'
+    ]
+    for topic in TOPIC_ORDER:
+        active = " active" if initial_topic == topic else ""
+        parts.append(
+            f'<button type="button" data-topic-filter="{topic}" '
+            f'class="{active}">{_TOPIC_SHORT_LABELS[topic]} · {counts[topic]}</button>'
+        )
+    return "".join(parts)
+
+
 def _render_html(
-    results: list[TenderResult], stats: dict, topic_label: str | None = None
+    results: list[TenderResult],
+    stats: dict,
+    topic_label: str | None = None,
+    topic_filter: str | None = None,
 ) -> str:
     generated = datetime.now().strftime("%d.%m.%Y %H:%M")
     duration_text = _duration_text(stats.get("duration_sec"))
     topic_suffix = f" · Тема: {topic_label}" if topic_label else ""
+    initial_topic = topic_filter if topic_filter in TOPIC_ORDER else None
     cards = "".join(_card_html(result) for result in results)
     if not cards:
         cards = (
             '<div class="empty">Подходящих тендеров не найдено. '
             "Попробуйте увеличить период или изменить criteria.txt.</div>"
         )
+    topic_buttons = _topic_filter_buttons(results, initial_topic)
 
     errors = stats.get("errors") or []
     errors_html = ""
@@ -572,6 +605,7 @@ def _render_html(
     <button type="button" data-score-filter="9">9–10</button>
     <button type="button" data-score-filter="7">7–8</button>
     <button type="button" data-score-filter="6">6</button>
+    {topic_buttons}
   </div>
   {errors_html}
   <div id="cards">
@@ -585,16 +619,19 @@ def _render_html(
   const cards = Array.from(document.querySelectorAll('.card'));
   const search = document.getElementById('search');
   let scoreFilter = 'all';
+  let topicFilter = '{initial_topic or "all"}';
 
   function applyFilters() {{
     const query = (search.value || '').toLowerCase().trim();
     for (const card of cards) {{
       const text = card.dataset.text || '';
       const score = parseInt(card.dataset.score || '0', 10);
+      const topic = card.dataset.topic || '';
       let visible = text.includes(query);
       if (scoreFilter === '9') visible = visible && score >= 9;
       else if (scoreFilter === '7') visible = visible && score >= 7 && score <= 8;
       else if (scoreFilter === '6') visible = visible && score === 6;
+      if (topicFilter !== 'all') visible = visible && topic === topicFilter;
       card.style.display = visible ? '' : 'none';
     }}
   }}
@@ -609,6 +646,16 @@ def _render_html(
       applyFilters();
     }});
   }});
+  document.querySelectorAll('[data-topic-filter]').forEach((button) => {{
+    button.addEventListener('click', () => {{
+      topicFilter = button.dataset.topicFilter;
+      document.querySelectorAll('[data-topic-filter]').forEach((item) => {{
+        item.classList.toggle('active', item === button);
+      }});
+      applyFilters();
+    }});
+  }});
+  applyFilters();
 </script>
 </body>
 </html>
@@ -710,7 +757,8 @@ def write_topic_report(
     latest = config.report_dir / f"latest_{tag}.html"
 
     html_path.write_text(
-        _render_html(results, stats, topic_label=topic_label), encoding="utf-8"
+        _render_html(results, stats, topic_label=topic_label, topic_filter=tag),
+        encoding="utf-8",
     )
     json_path.write_text(
         json.dumps(

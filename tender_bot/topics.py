@@ -40,9 +40,13 @@ _EQUIPMENT_CATEGORY_KEYWORDS = (
     "аренд",
     "перевоз",
     "сыпуч",
+    "материал",
+    "песок",
+    "щеб",
 )
 
 _EQUIPMENT_TITLE_KEYWORDS = (
+    # Своя техника и её аренда.
     "манипулятор",
     "экскаватор",
     "погрузчик",
@@ -55,6 +59,28 @@ _EQUIPMENT_TITLE_KEYWORDS = (
     "отбойн",
     "аренд",
     "кран",
+    # Материалы, которые возим/разгружаем своей техникой (манипулятор,
+    # самосвал): сыпучие и крупногабаритные.
+    "пес",
+    "щеб",
+    "грави",
+    "пгс",
+    "грунт",
+    "керамз",
+    "отсев",
+    "инертн",
+    "сыпуч",
+    "жби",
+    "железобетон",
+    "плит",
+    "перекрыт",
+    "бытовк",
+    "блок",
+    "кирпич",
+    "бетон",
+    "бордюр",
+    "лоток",
+    "смесь",
 )
 
 
@@ -63,7 +89,12 @@ def topic_label(topic: str) -> str:
 
 
 def assign_topic(result) -> str:
-    """Return the topic key for a suitable TenderResult."""
+    """Return the topic key for a suitable TenderResult.
+
+    Order matters: railway wins first (a railway materials delivery belongs to
+    the railway topic even though we would haul it with our equipment), then
+    equipment (own machinery and materials we transport), then construction.
+    """
     category = (result.analysis.category or "").strip().lower()
     title = (result.tender.title or "").strip().lower()
 

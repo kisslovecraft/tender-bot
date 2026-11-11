@@ -351,7 +351,18 @@ class TenderBotService:
         stats: RunStats,
         report_results: list[TenderResult],
     ) -> None:
-        """Send a separate self-contained HTML file into each forum topic."""
+        """Send the full report into each forum topic with a preset filter.
+
+        Every topic gets the same full, self-contained HTML (all suitable
+        tenders) so nobody misses anything, but its file opens with the topic
+        filter already applied. Send decisions ("changes"/"daily"/"always")
+        are based on the full report content, so all topics stay in sync.
+        """
+        if stats.report_paths is None or not stats.report_paths.json.exists():
+            log.warning("Топиковый дайджест не отправлен: нет данных отчёта")
+            return
+        current_hash = report_fingerprint(stats.report_paths.json)
+
         by_topic: dict[str, list[TenderResult]] = {
             topic: [] for topic in TOPIC_ORDER
         }
@@ -370,16 +381,13 @@ class TenderBotService:
                 )
                 continue
 
-            html_path, json_path = write_topic_report(
-                results,
+            html_path, _ = write_topic_report(
+                report_results,
                 stats.as_report_dict(),
                 self.config,
                 tag=topic,
                 topic_label=topic_label(topic),
             )
-            # Hash only the topic's tender data so an unchanged topic is not
-            # resent just because another topic changed.
-            current_hash = report_fingerprint(json_path)
             send, reason = should_send_digest(
                 mode=self.config.telegram_send_report,
                 last_sent_at=self.db.get_state("digest_sent_at"),

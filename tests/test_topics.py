@@ -62,11 +62,32 @@ def test_equipment_by_title():
         assert assign_topic(make_result("прочее", title)) == TOPIC_EQUIPMENT
 
 
+def test_materials_we_haul_go_to_equipment():
+    # Поставка/перевозка материалов своей техникой — тема техники.
+    for title in (
+        "Песок",
+        "Поставка песка",
+        "Щебень фракций 5-20",
+        "Закупка товарного бетона",
+        "Плиты перекрытия",
+    ):
+        assert assign_topic(make_result("прочее", title)) == TOPIC_EQUIPMENT, title
+
+
+def test_railway_materials_win_over_equipment():
+    # В ЖД поставка материалов тоже относится к железке, а не к технике.
+    result = make_result(
+        "прочее",
+        "Закупка комплекта настила из железобетонных плит железнодорожного переезда",
+    )
+    assert assign_topic(result) == TOPIC_RAILWAY
+
+
 def test_construction_is_default():
     result = make_result("ремонт кровли", "Текущий ремонт шиферной кровли")
     assert assign_topic(result) == TOPIC_CONSTRUCTION
 
-    result = make_result("Песок", "Песок")
+    result = make_result("строительство", "Выбор подрядчика на СМР по строительству объекта")
     assert assign_topic(result) == TOPIC_CONSTRUCTION
 
 
