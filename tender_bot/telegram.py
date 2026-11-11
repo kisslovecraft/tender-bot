@@ -193,9 +193,10 @@ class TelegramNotifier:
                     self.send_message(text)
                 sent.append(result)
                 log.info(
-                    "Telegram: отправлен %s (%d/10) %s",
+                    "Telegram: отправлен %s (%d/10%s) %s",
                     result.tender.external_id,
                     result.analysis.score,
+                    f", тема {message_thread_id}" if message_thread_id else "",
                     result.tender.title[:80],
                 )
             except TelegramError as exc:

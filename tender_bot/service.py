@@ -40,7 +40,7 @@ from .topics import (
 )
 from .sources.goszakupki import GoszakupkiSource
 from .telegram import TelegramError, TelegramNotifier
-from .textutils import is_expired, now_iso, parse_date
+from .textutils import is_expired, now_iso, parse_date, plural_ru
 
 log = logging.getLogger(__name__)
 
@@ -340,8 +340,9 @@ class TenderBotService:
                 "digest_morning_at", now.isoformat(timespec="seconds")
             )
         log.info(
-            "Telegram: отправлен HTML-дайджест (%d тендеров, причина: %s)",
+            "Telegram: отправлен HTML-дайджест (%d %s, причина: %s)",
             len(report_results),
+            plural_ru(len(report_results), "тендер", "тендера", "тендеров"),
             reason,
         )
 
@@ -404,9 +405,11 @@ class TenderBotService:
                     "digest_morning_at", now.isoformat(timespec="seconds")
                 )
             log.info(
-                "Telegram: отправлен HTML-дайджест %s (%d тендеров, причина: %s)",
+                "Telegram: отправлен HTML-дайджест %s (%d %s, thread_id=%s, причина: %s)",
                 topic_label(topic),
                 len(results),
+                plural_ru(len(results), "тендер", "тендера", "тендеров"),
+                thread,
                 reason,
             )
 

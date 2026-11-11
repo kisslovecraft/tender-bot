@@ -14,6 +14,16 @@ def clean_text(value: str | None) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
+def plural_ru(n: int, one: str, few: str, many: str) -> str:
+    """Decline a Russian noun after a number, e.g. plural_ru(2, "тендер", "тендера", "тендеров")."""
+    n = abs(int(n))
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not (12 <= n % 100 <= 14):
+        return few
+    return many
+
+
 def normalize_text(value: str | None) -> str:
     """Lowercase text and unify common Russian characters for matching."""
     return clean_text(value).lower().replace("ё", "е")
