@@ -173,6 +173,32 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
     assert service._will_recheck(high, make_analysis(score=10)) is False
 
 
+def test_load_suitable_results_includes_tenders_outside_current_window(config, db):
+    from tender_bot.textutils import now_iso
+
+    service = make_service(config, db, FakeNotifier())
+    old = db.upsert_tender(make_tender(external_id="old", deadline="31.12.2027"))
+    db.save_analysis(old, make_analysis(score=7, analyzed_at=now_iso()))
+
+    expired = db.upsert_tender(
+        make_tender(external_id="expired", deadline="01.01.2020")
+    )
+    db.save_analysis(expired, make_analysis(score=9, analyzed_at=now_iso()))
+
+    low = db.upsert_tender(make_tender(external_id="low"))
+    db.save_analysis(low, make_analysis(score=5, analyzed_at=now_iso()))
+
+    failed = db.upsert_tender(make_tender(external_id="failed"))
+    db.save_analysis(
+        failed,
+        make_analysis(score=8, error="timeout", analyzed_at=now_iso()),
+    )
+
+    results = service._load_suitable_results(new_ids={"old"}, min_score=6)
+    assert [result.tender.external_id for result in results] == ["old"]
+    assert results[0].is_new is True
+
+
 class DigestNotifier(FakeNotifier):
     def __init__(self, fail: bool = False):
         super().__init__(fail=fail)
@@ -296,8 +322,12 @@ def test_funnel_lines_are_readable_and_consistent():
         skipped_new=10,
         skipped_repeat=4,
         deferred=4,
+        deferred_new=4,
+        deferred_repeat=0,
         analyzed=117,
         analyzed_first=92,
+        analyzed_first_new=92,
+        analyzed_first_known=0,
         reanalyzed=14,
         rechecks=11,
         failed=1,
@@ -318,10 +348,43 @@ def test_funnel_lines_are_readable_and_consistent():
     assert "Новые: 106" in text
     assert "отсеяно без ИИ: 10" in text
     assert "оценено ИИ впервые: 92" in text
-    assert "Повторно проверено из базы: 18" in text
-    assert "переоценено ИИ: 14" in text
-    assert "Отложено на следующий цикл: 4" in text
+    assert "отложено: 4" in text
+    assert "Проверено известных из базы: 18" in text
+    assert "оценено ИИ: 14 (впервые: 0, повторно: 14)" in text
+    assert "отложено: 0" in text
     assert "впервые: 92" in text
-    assert "повторно: 25" in text
-    assert "Подходящих сейчас: 53" in text
-    assert "Telegram: 3" in text
+    assert "повторных анализов: 25" in text
+    assert "Подходящих сейчас в базе: 53" in text
+    assert "Немедленных уведомлений в Telegram: 3" in text
+
+
+def test_funnel_lines_separate_new_and_known_unanalyzed():
+    from tender_bot.service import funnel_lines
+
+    stats = RunStats(
+        collected=100,
+        known=90,
+        new_count=10,
+        skipped=2,
+        skipped_new=2,
+        skipped_repeat=0,
+        analyzed=4,
+        analyzed_first=3,
+        analyzed_first_new=1,
+        analyzed_first_known=2,
+        reanalyzed=1,
+        rechecks=0,
+        deferred=9,
+        deferred_new=7,
+        deferred_repeat=2,
+        results=5,
+        duration_sec=60.0,
+    )
+    text = "\n".join(funnel_lines(stats))
+
+    assert "Новые: 10 — отсеяно без ИИ: 2, оценено ИИ впервые: 1, отложено: 7." in text
+    assert (
+        "Проверено известных из базы: 5 — отсеяно без ИИ: 0, оценено ИИ: 3 "
+        "(впервые: 2, повторно: 1), отложено: 2."
+    ) in text
+    assert "Оценено ИИ: 4 (впервые: 3, повторных анализов: 1)." in text

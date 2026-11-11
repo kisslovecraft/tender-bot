@@ -75,6 +75,27 @@ def test_known_and_analyzed_external_ids(db):
     assert db.known_external_ids("goszakupki", set()) == set()
 
 
+def test_suitable_tenders_returns_only_successful_scores(db):
+    high = db.upsert_tender(make_tender(external_id="high", deadline="31.12.2027"))
+    db.save_analysis(high, Analysis(score=8, relevant=True, model="m", analyzed_at=now_iso()))
+
+    low = db.upsert_tender(make_tender(external_id="low", deadline="31.12.2027"))
+    db.save_analysis(low, Analysis(score=5, relevant=False, model="m", analyzed_at=now_iso()))
+
+    failed = db.upsert_tender(make_tender(external_id="failed", deadline="31.12.2027"))
+    db.save_analysis(
+        failed,
+        Analysis(score=8, relevant=True, model="m", error="timeout", analyzed_at=now_iso()),
+    )
+
+    assert [tender.external_id for tender in db.suitable_tenders(6)] == ["high"]
+    assert [
+        tender.external_id
+        for tender in db.suitable_tenders(6, source="goszakupki")
+    ] == ["high"]
+    assert db.suitable_tenders(6, source="another") == []
+
+
 def test_upsert_keeps_existing_values_when_new_ones_are_empty(db):
     db.upsert_tender(make_tender())
     updated = db.upsert_tender(make_tender(title="", customer="", price_raw="", price_byn=None))

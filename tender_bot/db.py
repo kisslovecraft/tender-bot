@@ -262,6 +262,30 @@ class Database:
         ).fetchall()
         return {row["external_id"] for row in rows}
 
+    def suitable_tenders(
+        self,
+        min_score: int,
+        source: str | None = None,
+    ) -> list[Tender]:
+        """Return all tenders with a successful analysis at or above min_score.
+
+        Used for the report and digest: they must include every currently
+        suitable tender, including ones that are no longer returned by the
+        current site listing.
+        """
+        query = (
+            "SELECT * FROM tenders "
+            "WHERE ai_score >= ? AND analyzed_at IS NOT NULL "
+            "AND (ai_error IS NULL OR ai_error = '')"
+        )
+        params: list[object] = [min_score]
+        if source:
+            query += " AND source = ?"
+            params.append(source)
+        query += " ORDER BY deadline, ai_score DESC"
+        rows = self.conn.execute(query, params).fetchall()
+        return [self._row_to_tender(row) for row in rows]
+
     def _row_to_tender(self, row: sqlite3.Row) -> Tender:
         return Tender(
             source=row["source"],

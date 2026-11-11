@@ -12,6 +12,7 @@ each cycle. Rules:
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import date, datetime, time
 from pathlib import Path
@@ -28,11 +29,27 @@ def report_fingerprint(path: Path) -> str:
     """Stable content hash of the report data (JSON).
 
     The JSON report contains only tender data and has no generated timestamps,
-    funnel counters or ``НОВЫЙ``/``СРОЧНО`` badges. Therefore an unchanged
-    tender list produces the same fingerprint even though every cycle writes
-    a new HTML report.
+    funnel counters or ``НОВЫЙ``/``СРОЧНО`` badges. ``last_seen_at`` is scan
+    metadata that changes on every cycle, so it is excluded: otherwise the
+    digest would be sent every time even when the tender list is unchanged.
     """
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        normalized = [
+            {key: value for key, value in item.items() if key != "last_seen_at"}
+            if isinstance(item, dict)
+            else item
+            for item in data
+        ]
+    else:
+        normalized = data
+    payload = json.dumps(
+        normalized,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _parse_sent_at(value: str | None) -> date | None:
@@ -109,7 +126,8 @@ def build_digest_caption(stats: dict, results: list, urgent_count: int | None = 
 
     lines = [
         f"📋 <b>{results_count}</b> подходящих тендеров — из них новых: {new_count}",
-        f"⏳ Срочных (до {URGENT_DAYS} дн.): {urgent_count} · 📨 в Telegram: {telegram_sent}",
+        f"⏳ Срочных (до {URGENT_DAYS} дн.): {urgent_count} · "
+        f"📨 немедленных уведомлений: {telegram_sent}",
         f"Отсеяно без ИИ: {skipped} (очевидно неподходящие, не теряются) — "
         "подробности в файле.",
     ]

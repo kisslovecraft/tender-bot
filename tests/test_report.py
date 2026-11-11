@@ -196,6 +196,8 @@ def make_stats(**overrides) -> dict:
         "candidates": 11,
         "analyzed": 12,
         "analyzed_first": 10,
+        "analyzed_first_new": 10,
+        "analyzed_first_known": 0,
         "reanalyzed": 1,
         "rechecks": 1,
         "skipped": 5,
@@ -206,6 +208,8 @@ def make_stats(**overrides) -> dict:
         "skipped_new": 4,
         "skipped_repeat": 1,
         "deferred": 1,
+        "deferred_new": 1,
+        "deferred_repeat": 0,
         "failed": 0,
         "results": 3,
         "telegram_sent": 1,
@@ -232,10 +236,11 @@ def test_report_funnel_and_skipped_list(config):
     assert "впервые: 10" in html_text
     assert "повторных анализов: 2" in html_text
     assert "остаются в базе" in html_text
-    assert "Новые: <b>15</b>" in html_text
-    assert "оценено ИИ впервые: 10" in html_text
-    assert "Повторно проверено из базы: <b>2</b>" in html_text
-    assert "Отложено на следующий цикл: <b>1</b>" in html_text
+    assert "Новые: 15 — отсеяно без ИИ: 4, оценено ИИ впервые: 10, отложено: 1." in html_text
+    assert (
+        "Проверено известных из базы: 2 — отсеяно без ИИ: 1, оценено ИИ: 1 "
+        "(впервые: 0, повторно: 1), отложено: 0."
+    ) in html_text
     assert "Канцелярия" in html_text
     assert "исключено предфильтром: канцелярия" in html_text
     assert "Отсеяно без ИИ: 5 — показать, что именно и почему" in html_text
@@ -267,3 +272,74 @@ def test_report_does_not_mark_quiet_and_distant(config):
     html_text = paths.html.read_text(encoding="utf-8")
     assert "НОВЫЙ" not in html_text
     assert "СРОЧНО" not in html_text
+
+
+def test_report_renders_zero_counters(config):
+    paths = build_reports(
+        [],
+        config,
+        {
+            "date_from": "07.11.2026",
+            "date_to": "09.11.2026",
+            "collected": 0,
+            "known": 0,
+            "new_count": 0,
+            "candidates": 0,
+            "analyzed": 0,
+            "analyzed_first": 0,
+            "reanalyzed": 0,
+            "rechecks": 0,
+            "skipped": 0,
+            "skipped_status": 0,
+            "skipped_expired": 0,
+            "skipped_negative": 0,
+            "skipped_other": 0,
+            "skipped_new": 0,
+            "skipped_repeat": 0,
+            "deferred": 0,
+            "deferred_new": 0,
+            "deferred_repeat": 0,
+            "failed": 0,
+            "results": 0,
+            "telegram_sent": 0,
+            "duration_sec": 0,
+            "model": "qwen2.5:7b",
+            "errors": [],
+            "skipped_items": [],
+        },
+    )
+    html_text = paths.html.read_text(encoding="utf-8")
+
+    for label in (
+        "собрано за окно",
+        "новых",
+        "отсеяно без ИИ",
+        "оценено ИИ",
+        "подходящих",
+        "в Telegram",
+    ):
+        assert f'<div class="stat"><b>0</b><span>{label}</span></div>' in html_text
+    assert '<div class="stat"><b>0 сек</b><span>время</span></div>' in html_text
+
+    assert "Собрано за окно: 0 — новых тендеров нет." in html_text
+    assert "Отсеяно без ИИ: 0." in html_text
+    assert "Новые: 0 — отсеяно без ИИ: 0, оценено ИИ впервые: 0, отложено: 0." in html_text
+    assert "Оценено ИИ: 0 (впервые: 0, повторных анализов: 0)." in html_text
+    assert (
+        "Подходящих сейчас в базе: 0 · Немедленных уведомлений в Telegram: 0 · "
+        "Времени: 0 сек."
+    ) in html_text
+
+
+def test_report_marks_three_day_deadline_urgent(config):
+    from datetime import date, timedelta
+
+    urgent = make_result()
+    urgent.tender.deadline = (date.today() + timedelta(days=3)).strftime("%d.%m.%Y")
+    paths = build_reports([urgent], config, make_stats())
+    assert "СРОЧНО — 3 дн." in paths.html.read_text(encoding="utf-8")
+
+    distant = make_result()
+    distant.tender.deadline = (date.today() + timedelta(days=4)).strftime("%d.%m.%Y")
+    paths = build_reports([distant], config, make_stats())
+    assert "СРОЧНО" not in paths.html.read_text(encoding="utf-8")

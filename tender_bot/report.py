@@ -13,6 +13,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .config import Config
+from .digest import URGENT_DAYS
 from .documents import normalize_documents
 from .models import TenderResult
 from .textutils import clean_text, format_deadline, parse_date, truncate
@@ -69,7 +70,14 @@ def _score_class(score: int) -> str:
 
 
 def _escape(value: object) -> str:
-    return html.escape(str(value or ""), quote=True)
+    if value is None:
+        return ""
+    return html.escape(str(value), quote=True)
+
+
+def _duration_text(seconds: object) -> str:
+    duration = float(seconds or 0)
+    return f"{duration / 60:.1f} мин" if duration >= 60 else f"{duration:.0f} сек"
 
 
 def _meta_item(label: str, value: str) -> str:
@@ -93,7 +101,7 @@ def _badges_html(result: TenderResult) -> str:
     if result.is_new:
         badges.append('<span class="badge badge-new">НОВЫЙ</span>')
     days = _days_left(result.tender.deadline)
-    if days is not None and 0 <= days <= 2:
+    if days is not None and 0 <= days <= URGENT_DAYS:
         text = "СРОЧНО — сегодня" if days == 0 else f"СРОЧНО — {days} дн."
         badges.append(f'<span class="badge badge-urgent">{_escape(text)}</span>')
     return "".join(f"<div>{badge}</div>" for badge in badges)
@@ -201,66 +209,95 @@ def _card_html(result: TenderResult) -> str:
     """
 
 
-def _funnel_html(stats: dict) -> str:
-    """Plain-language cycle summary shown in the report header."""
+def funnel_lines(stats: dict) -> list[str]:
+    """Plain-language cycle summary shared by console output and the HTML report.
+
+    Every stage is shown, including zeros, so the counters add up and the reader
+    can see why a report with zero new tenders still contains suitable ones.
+    """
     lines: list[str] = []
     collected = int(stats.get("collected") or 0)
+    known = int(stats.get("known") or 0)
+    new_count = int(stats.get("new_count") or 0)
     if collected > 0:
         lines.append(
-            f"Собрано за окно: <b>{collected}</b> — из них уже видели раньше: "
-            f"{int(stats.get('known') or 0)}, новых: {int(stats.get('new_count') or 0)}."
+            f"Собрано за окно: {collected} — из них уже видели раньше: "
+            f"{known}, новых: {new_count}."
         )
     else:
         lines.append("Собрано за окно: 0 — новых тендеров нет.")
-    skipped = int(stats.get("skipped") or 0)
-    if skipped:
-        parts = []
-        for label, key in (
-            ("статус/отмена", "skipped_status"),
-            ("истёк срок", "skipped_expired"),
-            ("не наша тема", "skipped_negative"),
-            ("прочее", "skipped_other"),
-        ):
-            if int(stats.get(key) or 0):
-                parts.append(f"{label}: {stats[key]}")
-        detail = f" ({', '.join(parts)})" if parts else ""
-        lines.append(
-            f"Отсеяно без ИИ: <b>{skipped}</b>{detail} — это нормально: "
-            "очевидно неподходящие закупки (продукты, мебель, канцелярия и "
-            "т.п.) и закупки с истёкшим сроком подачи. Они не теряются — "
-            "остаются в базе."
-        )
-    new_count = int(stats.get("new_count") or 0)
-    if new_count:
-        lines.append(
-            f"Новые: <b>{new_count}</b> — отсеяно без ИИ: "
-            f"{int(stats.get('skipped_new') or 0)}, оценено ИИ впервые: "
-            f"{int(stats.get('analyzed_first') or 0)}."
-        )
-    skipped_repeat = int(stats.get("skipped_repeat") or 0)
-    reanalyzed = int(stats.get("reanalyzed") or 0)
-    if skipped_repeat or reanalyzed:
-        lines.append(
-            f"Повторно проверено из базы: <b>{skipped_repeat + reanalyzed}</b> — "
-            f"отсеяно без ИИ: {skipped_repeat}, переоценено ИИ: {reanalyzed}."
-        )
-    deferred = int(stats.get("deferred") or 0)
-    if deferred:
-        lines.append(
-            f"Отложено на следующий цикл: <b>{deferred}</b> "
-            "(лимит или остановка)."
-        )
-    analyzed = int(stats.get("analyzed") or 0)
-    if analyzed:
-        lines.append(
-            f"Оценено ИИ: <b>{analyzed}</b> (впервые: "
-            f"{int(stats.get('analyzed_first') or 0)}, повторных анализов: "
-            f"{int(stats.get('reanalyzed') or 0) + int(stats.get('rechecks') or 0)})."
-        )
-    if int(stats.get("failed") or 0):
-        lines.append(f"Ошибок анализа ИИ: <b>{stats.get('failed')}</b>.")
 
-    paragraphs = "".join(f"<p>{line}</p>" for line in lines)
+    skipped = int(stats.get("skipped") or 0)
+    skip_parts: list[str] = []
+    for label, key in (
+        ("статус/отмена", "skipped_status"),
+        ("истёк срок", "skipped_expired"),
+        ("не наша тема", "skipped_negative"),
+        ("прочее", "skipped_other"),
+    ):
+        count = int(stats.get(key) or 0)
+        if count:
+            skip_parts.append(f"{label}: {count}")
+    detail = f" ({', '.join(skip_parts)})" if skip_parts else ""
+    skipped_line = f"Отсеяно без ИИ: {skipped}{detail}."
+    if skipped:
+        skipped_line += (
+            " Это нормально: очевидно неподходящие закупки (продукты, мебель, "
+            "канцелярия и т.п.) и закупки с истёкшим сроком подачи. Они не "
+            "теряются — остаются в базе."
+        )
+    lines.append(skipped_line)
+
+    skipped_new = int(stats.get("skipped_new") or 0)
+    analyzed_first_new = int(stats.get("analyzed_first_new") or 0)
+    deferred_new = int(stats.get("deferred_new") or 0)
+    lines.append(
+        f"Новые: {new_count} — отсеяно без ИИ: {skipped_new}, "
+        f"оценено ИИ впервые: {analyzed_first_new}, отложено: {deferred_new}."
+    )
+
+    skipped_repeat = int(stats.get("skipped_repeat") or 0)
+    analyzed_first_known = int(stats.get("analyzed_first_known") or 0)
+    reanalyzed = int(stats.get("reanalyzed") or 0)
+    deferred_repeat = int(stats.get("deferred_repeat") or 0)
+    known_total = (
+        skipped_repeat + analyzed_first_known + reanalyzed + deferred_repeat
+    )
+    if known_total:
+        lines.append(
+            f"Проверено известных из базы: {known_total} — "
+            f"отсеяно без ИИ: {skipped_repeat}, оценено ИИ: "
+            f"{analyzed_first_known + reanalyzed} (впервые: "
+            f"{analyzed_first_known}, повторно: {reanalyzed}), "
+            f"отложено: {deferred_repeat}."
+        )
+
+    analyzed = int(stats.get("analyzed") or 0)
+    analyzed_first = int(stats.get("analyzed_first") or 0)
+    rechecks = int(stats.get("rechecks") or 0)
+    lines.append(
+        f"Оценено ИИ: {analyzed} (впервые: {analyzed_first}, "
+        f"повторных анализов: {reanalyzed + rechecks})."
+    )
+
+    failed = int(stats.get("failed") or 0)
+    if failed:
+        lines.append(f"Ошибок анализа ИИ: {failed}.")
+
+    results = int(stats.get("results") or 0)
+    telegram_sent = int(stats.get("telegram_sent") or 0)
+    lines.append(
+        f"Подходящих сейчас в базе: {results} · Немедленных уведомлений "
+        f"в Telegram: {telegram_sent} · Времени: "
+        f"{_duration_text(stats.get('duration_sec'))}."
+    )
+    return lines
+
+
+def _funnel_html(stats: dict) -> str:
+    """Cycle summary shown in the report header."""
+    paragraphs = "".join(f"<p>{_escape(line)}</p>" for line in funnel_lines(stats))
+    skipped = int(stats.get("skipped") or 0)
     skipped_html = ""
     skipped_items = stats.get("skipped_items") or []
     if skipped_items:
@@ -284,8 +321,7 @@ def _funnel_html(stats: dict) -> str:
 
 def _render_html(results: list[TenderResult], stats: dict) -> str:
     generated = datetime.now().strftime("%d.%m.%Y %H:%M")
-    duration = float(stats.get("duration_sec") or 0)
-    duration_text = f"{duration / 60:.1f} мин" if duration >= 60 else f"{duration:.0f} сек"
+    duration_text = _duration_text(stats.get("duration_sec"))
     cards = "".join(_card_html(result) for result in results)
     if not cards:
         cards = (
@@ -492,7 +528,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
 <header>
   <div class="wrap">
     <h1>Тендеры для ООО «АЛДЕН-КОРП»</h1>
-    <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · Сформировано: {generated}</p>
+    <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · В списке: все актуальные подходящие · Сформировано: {generated}</p>
     <div class="stats">
       <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано за окно</span></div>
       <div class="stat"><b>{_escape(stats.get('new_count', 0))}</b><span>новых</span></div>

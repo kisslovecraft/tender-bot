@@ -22,7 +22,12 @@ from .digest import (
 from .health import HealthMonitor
 from .http import HttpClient
 from .models import Analysis, Tender, TenderResult
-from .report import ReportPaths, build_reports, open_report
+from .report import (
+    ReportPaths,
+    build_reports,
+    funnel_lines as _report_funnel_lines,
+    open_report,
+)
 from .sources.goszakupki import GoszakupkiSource
 from .telegram import TelegramError, TelegramNotifier
 from .textutils import is_expired, now_iso, parse_date
@@ -42,6 +47,8 @@ class RunStats:
     candidates: int = 0
     analyzed: int = 0
     analyzed_first: int = 0
+    analyzed_first_new: int = 0
+    analyzed_first_known: int = 0
     reanalyzed: int = 0
     rechecks: int = 0
     skipped: int = 0
@@ -52,6 +59,8 @@ class RunStats:
     skipped_new: int = 0
     skipped_repeat: int = 0
     deferred: int = 0
+    deferred_new: int = 0
+    deferred_repeat: int = 0
     skipped_items: list[dict[str, str]] = field(default_factory=list)
     failed: int = 0
     results: int = 0
@@ -71,6 +80,8 @@ class RunStats:
             "candidates": self.candidates,
             "analyzed": self.analyzed,
             "analyzed_first": self.analyzed_first,
+            "analyzed_first_new": self.analyzed_first_new,
+            "analyzed_first_known": self.analyzed_first_known,
             "reanalyzed": self.reanalyzed,
             "rechecks": self.rechecks,
             "skipped": self.skipped,
@@ -81,6 +92,8 @@ class RunStats:
             "skipped_new": self.skipped_new,
             "skipped_repeat": self.skipped_repeat,
             "deferred": self.deferred,
+            "deferred_new": self.deferred_new,
+            "deferred_repeat": self.deferred_repeat,
             "skipped_items": self.skipped_items,
             "failed": self.failed,
             "results": self.results,
@@ -103,61 +116,14 @@ def skip_reason_kind(reason: str) -> str:
 
 
 def funnel_lines(stats: RunStats) -> list[str]:
-    """Human-readable cycle summary, arithmetic-friendly."""
-    sentences: list[str] = []
-    if stats.collected > 0:
-        sentences.append(
-            f"Собрано за окно: {stats.collected} — из них уже видели раньше: "
-            f"{stats.known}, новых: {stats.new_count}."
-        )
-    else:
-        sentences.append("Собрано за окно: 0 — новых тендеров нет.")
-    skip_parts: list[str] = []
-    if stats.skipped_status:
-        skip_parts.append(f"статус/отмена: {stats.skipped_status}")
-    if stats.skipped_expired:
-        skip_parts.append(f"истёк срок: {stats.skipped_expired}")
-    if stats.skipped_negative:
-        skip_parts.append(f"не наша тема: {stats.skipped_negative}")
-    if stats.skipped_other:
-        skip_parts.append(f"прочее: {stats.skipped_other}")
-    if stats.skipped:
-        detail = f" ({', '.join(skip_parts)})" if skip_parts else ""
-        sentences.append(
-            "Отсеяно без ИИ: "
-            f"{stats.skipped}{detail} — это нормально: очевидно неподходящие "
-            "закупки (продукты, мебель, канцелярия и т.п.) и закупки с "
-            "истёкшим сроком подачи. Они не теряются — остаются в базе."
-        )
-    if stats.new_count:
-        sentences.append(
-            f"Новые: {stats.new_count} — отсеяно без ИИ: {stats.skipped_new}, "
-            f"оценено ИИ впервые: {stats.analyzed_first}."
-        )
-    if stats.skipped_repeat or stats.reanalyzed:
-        sentences.append(
-            f"Повторно проверено из базы: "
-            f"{stats.skipped_repeat + stats.reanalyzed} — отсеяно без ИИ: "
-            f"{stats.skipped_repeat}, переоценено ИИ: {stats.reanalyzed}."
-        )
-    if stats.deferred:
-        sentences.append(
-            f"Отложено на следующий цикл: {stats.deferred} "
-            "(лимит или остановка)."
-        )
-    if stats.analyzed:
-        sentences.append(
-            f"Оценено ИИ: {stats.analyzed} (впервые: {stats.analyzed_first}, "
-            f"повторно: {stats.rechecks + stats.reanalyzed})."
-        )
-    if stats.failed:
-        sentences.append(f"Ошибок анализа ИИ: {stats.failed}.")
-    sentences.append(
-        f"Подходящих сейчас: {stats.results} · Отправлено в Telegram: "
-        f"{stats.telegram_sent} · Времени: "
-        f"{stats.duration_sec / 60:.1f} мин."
-    )
-    return sentences
+    """Human-readable cycle summary shared with the HTML report."""
+    return _report_funnel_lines(stats.as_report_dict())
+
+
+def _deadline_sort_key(result: TenderResult):
+    """Urgent first: nearest deadline, then higher score."""
+    parsed = parse_date(result.tender.deadline)
+    return (parsed is None, parsed or date.max, -result.analysis.score)
 
 
 class TenderBotService:
@@ -239,6 +205,32 @@ class TenderBotService:
             self.config.fetch_details
             and analysis.score >= self.config.detail_min_score
         )
+
+    def _load_suitable_results(
+        self, *, new_ids: set[str], min_score: int
+    ) -> list[TenderResult]:
+        """Load all active suitable tenders from the DB, not just this window.
+
+        The collection window can change between cycles: a tender may still be
+        active and suitable even if the site no longer returns it in the current
+        listing. Such tenders must stay in the report and digest.
+        """
+        results: list[TenderResult] = []
+        for tender in self.db.suitable_tenders(min_score, source=SOURCE_NAME):
+            analysis = self.db.get_analysis(tender.source, tender.external_id)
+            if analysis is None or analysis.error:
+                continue
+            if is_expired(tender.deadline):
+                continue
+            results.append(
+                TenderResult(
+                    tender=tender,
+                    analysis=analysis,
+                    is_new=tender.external_id in new_ids,
+                )
+            )
+        results.sort(key=_deadline_sort_key)
+        return results
 
     def _notify_result(
         self,
@@ -416,8 +408,16 @@ class TenderBotService:
 
         if not tenders:
             stats.duration_sec = time.monotonic() - started
-            stats.report_paths = build_reports([], self.config, stats.as_report_dict())
-            self._send_digest(stats, [], no_telegram)
+            # Even when the site returns nothing, the digest must still contain
+            # all active suitable tenders already known from previous cycles.
+            results = self._load_suitable_results(
+                new_ids=set(), min_score=self.config.ai_min_score
+            )
+            stats.results = len(results)
+            stats.report_paths = build_reports(
+                results, self.config, stats.as_report_dict()
+            )
+            self._send_digest(stats, results, no_telegram)
             self.health.record_success(
                 collected=0,
                 pages=collection.pages,
@@ -455,7 +455,7 @@ class TenderBotService:
                 model=self.config.ollama_model,
             ):
                 continue
-            is_repeat = tender.external_id in previously_analyzed
+            is_new_tender = tender.external_id in new_ids
             skip, reason = prefilter(tender, self.config)
             if skip:
                 analysis = Analysis(
@@ -470,10 +470,10 @@ class TenderBotService:
                 )
                 self.db.save_analysis(tender, analysis)
                 stats.skipped += 1
-                if is_repeat:
-                    stats.skipped_repeat += 1
-                else:
+                if is_new_tender:
                     stats.skipped_new += 1
+                else:
+                    stats.skipped_repeat += 1
                 kind = skip_reason_kind(reason)
                 setattr(stats, skip_kind_counter.get(kind, "skipped_other"), getattr(stats, skip_kind_counter.get(kind, "skipped_other")) + 1)
                 if len(stats.skipped_items) < 300:
@@ -483,12 +483,11 @@ class TenderBotService:
                 continue
             candidates.append(tender)
 
-        candidates_before_limit = len(candidates)
+        all_candidates = list(candidates)
         if limit is not None and limit > 0:
             candidates = candidates[:limit]
         if self.config.ai_max_candidates > 0:
             candidates = candidates[: self.config.ai_max_candidates]
-        stats.deferred = max(0, candidates_before_limit - len(candidates))
 
         stats.candidates = len(candidates)
         log.info(
@@ -509,6 +508,10 @@ class TenderBotService:
                 stats.reanalyzed += 1
             else:
                 stats.analyzed_first += 1
+                if tender.external_id in new_ids:
+                    stats.analyzed_first_new += 1
+                else:
+                    stats.analyzed_first_known += 1
 
             if analysis.error:
                 stats.failed += 1
@@ -540,31 +543,20 @@ class TenderBotService:
                 self._notify_result(tender, analysis, no_telegram, stats)
 
         # Candidates skipped by --limit, AI_MAX_CANDIDATES or a stop request
-        # remain unprocessed until the next cycle.
+        # remain unprocessed until the next cycle. Split them by new/repeat so
+        # the funnel arithmetic is exact.
         processed_candidates = stats.analyzed_first + stats.reanalyzed
-        stats.deferred += max(0, stats.candidates - processed_candidates)
-
-        preliminary: list[TenderResult] = []
-        for tender in stored:
-            analysis = self.db.get_analysis(tender.source, tender.external_id)
-            if analysis is None or analysis.error:
-                continue
-            if analysis.score < self.config.ai_min_score:
-                continue
-            if is_expired(tender.deadline):
-                continue
-            preliminary.append(
-                TenderResult(
-                    tender=tender,
-                    analysis=analysis,
-                    is_new=tender.external_id in new_ids,
-                )
-            )
-
-        preliminary.sort(
-            key=lambda item: (-item.analysis.score, item.tender.deadline or "99.99.9999")
+        unprocessed_candidates = all_candidates[processed_candidates:]
+        stats.deferred = len(unprocessed_candidates)
+        stats.deferred_new = sum(
+            1 for tender in unprocessed_candidates if tender.external_id in new_ids
         )
-        log.info("Подходящих тендеров до загрузки деталей: %d", len(preliminary))
+        stats.deferred_repeat = stats.deferred - stats.deferred_new
+
+        preliminary = self._load_suitable_results(
+            new_ids=new_ids, min_score=self.config.ai_min_score
+        )
+        log.info("Подходящих тендеров в базе: %d", len(preliminary))
 
         if self.config.fetch_details and preliminary:
             for index, result in enumerate(preliminary, 1):
@@ -621,10 +613,6 @@ class TenderBotService:
         ]
         # Срочные сверху: ближайший срок подачи первым, негарантированные —
         # в конец. При равных сроках выше оценка.
-        def _deadline_sort_key(result: TenderResult):
-            parsed = parse_date(result.tender.deadline)
-            return (parsed is None, parsed or date.max, -result.analysis.score)
-
         final_results.sort(key=_deadline_sort_key)
         # The digest and latest.html contain ALL currently suitable tenders.
         # REPORT_TOP_N is kept for backward compatibility but no longer caps

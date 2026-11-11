@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -35,6 +36,28 @@ def test_fingerprint_hashes_tender_data(tmp_path):
     assert report_fingerprint(path) == first
 
     path.write_text('[{"id": "auc1", "score": 8}]', encoding="utf-8")
+    assert report_fingerprint(path) != first
+
+
+def test_fingerprint_ignores_volatile_last_seen_at(tmp_path):
+    path = tmp_path / "report.json"
+    first_data = [
+        {
+            "id": "auc1",
+            "score": 7,
+            "first_seen_at": "2026-11-09T10:00:00",
+            "last_seen_at": "2026-11-11T04:00:00",
+        }
+    ]
+    path.write_text(json.dumps(first_data), encoding="utf-8")
+    first = report_fingerprint(path)
+
+    first_data[0]["last_seen_at"] = "2026-11-11T08:00:00"
+    path.write_text(json.dumps(first_data), encoding="utf-8")
+    assert report_fingerprint(path) == first
+
+    first_data[0]["score"] = 8
+    path.write_text(json.dumps(first_data), encoding="utf-8")
     assert report_fingerprint(path) != first
 
 
