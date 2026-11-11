@@ -17,7 +17,15 @@ from .digest import URGENT_DAYS
 from .documents import normalize_documents
 from .models import TenderResult
 from .textutils import clean_text, format_deadline, parse_date, truncate
-from .topics import TOPIC_ORDER, assign_topic
+from .topics import (
+    REGION_LABELS,
+    REGION_OTHER,
+    REGION_UNKNOWN,
+    REGION_VITEBSK,
+    TOPIC_ORDER,
+    assign_topic,
+    tender_region,
+)
 
 log = logging.getLogger(__name__)
 
@@ -202,8 +210,15 @@ def _card_html(result: TenderResult) -> str:
         ]
     ).lower()
 
+    region = tender_region(tender)
+    region_marker = (
+        '<span class="region-badge region-unknown">место не определено</span>'
+        if region == REGION_UNKNOWN
+        else f'<span class="region-badge region-{region}">{_escape(REGION_LABELS[region])}</span>'
+    )
+
     return f"""
-    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}" data-topic="{assign_topic(result)}">
+    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}" data-topic="{assign_topic(result)}" data-region="{region}">
       <div class="card-head">
         <div class="score">{score}<span>/10</span></div>
         <h2>{title_html}</h2>
@@ -211,6 +226,7 @@ def _card_html(result: TenderResult) -> str:
       </div>
       <div class="meta">{meta}</div>
       <p class="reason">{reason}</p>
+      <p class="region-line">{region_marker}</p>
       <div class="signals">{signals}</div>
       {''.join(details_parts)}
     </article>
@@ -328,25 +344,29 @@ def _funnel_html(stats: dict) -> str:
 
 
 def _filter_radios(initial_topic: str | None) -> str:
-    """Hidden radio inputs (direct children of <main>): topic + score groups.
+    """Hidden radio inputs (direct children of <main>): topic + score + region.
 
-    The topic/score filters are implemented in pure CSS (:checked + general
-    sibling selectors), so they work in any browser even when JavaScript is
-    disabled (e.g. in-app HTML viewers on phones). Clicking a <label for=...>
-    toggles the hidden radio natively.
+    The filters are implemented in pure CSS (:checked + general sibling
+    selectors), so they work in any browser even when JavaScript is disabled
+    (e.g. in-app HTML viewers on phones). Clicking a <label for=...> toggles
+    the hidden radio natively.
     """
     checked_topic = [initial_topic] if initial_topic in TOPIC_ORDER else ["all"]
     radios = []
     for topic in ("all",) + TOPIC_ORDER:
-        radio = (
+        radios.append(
             f'<input type="radio" class="fradio" name="ftopic" id="ftopic-{topic}" '
             f'{"checked" if topic in checked_topic else ""}>'
         )
-        radios.append(radio)
     for score in ("all", "9", "7", "6"):
         radios.append(
             f'<input type="radio" class="fradio" name="fscore" id="fscore-{score}" '
             f'{"checked" if score == "all" else ""}>'
+        )
+    for region in ("all", REGION_VITEBSK, REGION_OTHER, REGION_UNKNOWN):
+        radios.append(
+            f'<input type="radio" class="fradio" name="fregion" id="fregion-{region}" '
+            f'{"checked" if region == "all" else ""}>'
         )
     return "".join(radios)
 
@@ -367,12 +387,34 @@ def _filter_topics_labels(results: list[TenderResult], initial_topic: str | None
     return "".join(labels)
 
 
+def _filter_region_labels() -> str:
+    labels = (
+        ("all", "Все места"),
+        ("vitebsk", "Витебск и район"),
+        ("other", "Другой регион"),
+        ("unknown", "Неизвестно"),
+    )
+    return "".join(
+        f'<label class="btn" for="fregion-{key}">{label}</label>'
+        for key, label in labels
+    )
+
+
 def _filter_css() -> str:
     """Pure-CSS rules that show only the cards selected by the radios.
 
-    Cards are hidden by default and shown when the checked topic and score
-    radios match them (intersection). Works without any JavaScript.
+    Cards are hidden by default and shown when the checked topic, score and
+    region radios match them (intersection). Works without any JavaScript.
     """
+
+    def pieces(value) -> list[str]:
+        """Turn a filter value into attribute-selector pieces; 'all' -> none."""
+        if not value:  # "" or () means "all / no constraint"
+            return [""]
+        if isinstance(value, (tuple, list)):
+            return [f"[{item}]" for item in value]
+        return [f"[{value}]"]
+
     topics = (
         ("all", ""),
         ("railway", 'data-topic="railway"'),
@@ -385,19 +427,28 @@ def _filter_css() -> str:
         ("7", ('data-score="7"', 'data-score="8"')),
         ("6", ('data-score="6"',)),
     )
+    regions = (
+        ("all", ()),
+        ("vitebsk", ('data-region="vitebsk"',)),
+        ("other", ('data-region="other"',)),
+        ("unknown", ('data-region="unknown"',)),
+    )
+
     lines = ["#cards .card { display: none; }"]
-    for tkey, tattr in topics:
-        for skey, sattrs in scores:
-            prefix = f"#ftopic-{tkey}:checked ~ #fscore-{skey}:checked ~ #cards .card"
-            if tattr and sattrs:
-                selectors = [f"{prefix}[{tattr}][{sa}]" for sa in sattrs]
-            elif tattr:
-                selectors = [f"{prefix}[{tattr}]"]
-            elif sattrs:
-                selectors = [f"{prefix}[{sa}]" for sa in sattrs]
-            else:
-                selectors = [prefix]
-            lines.append((", ".join(selectors) + " { display: block; }"))
+    for tid, tvalue in topics:
+        for sid, svalue in scores:
+            for rid, rvalue in regions:
+                prefix = (
+                    f"#ftopic-{tid}:checked ~ #fscore-{sid}:checked "
+                    f"~ #fregion-{rid}:checked ~ #cards .card"
+                )
+                selectors = [
+                    prefix + t + s + r
+                    for t in pieces(tvalue)
+                    for s in pieces(svalue)
+                    for r in pieces(rvalue)
+                ]
+                lines.append(", ".join(selectors) + " { display: block; }")
 
     for key in ("railway", "construction", "equipment"):
         lines.append(
@@ -407,6 +458,11 @@ def _filter_css() -> str:
     for key in ("9", "7", "6"):
         lines.append(
             f'#fscore-{key}:checked ~ .toolbar label[for="fscore-{key}"] '
+            "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
+        )
+    for key in ("vitebsk", "other", "unknown"):
+        lines.append(
+            f'#fregion-{key}:checked ~ .toolbar label[for="fregion-{key}"] '
             "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
         )
     return "\n    ".join(lines)
@@ -434,6 +490,7 @@ def _render_html(
         f'<label class="btn" for="fscore-{key}">{label}</label>'
         for key, label in (("all", "Все"), ("9", "9–10"), ("7", "7–8"), ("6", "6"))
     )
+    region_labels = _filter_region_labels()
     filter_css = _filter_css()
 
     errors = stats.get("errors") or []
@@ -590,6 +647,19 @@ def _render_html(
     .meta-item {{ font-size: 13px; color: var(--text); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }}
     .meta-label {{ color: var(--muted); margin-right: 5px; }}
     .reason {{ margin: 8px 0 10px; color: #2c3b4a; overflow-wrap: anywhere; }}
+    .region-line {{ margin: 4px 0 8px; font-size: 12px; }}
+    .region-badge {{
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #eef4f8;
+      color: #3d5266;
+    }}
+    .region-badge.region-vitebsk {{ background: #e6f6ec; color: #1e7a41; }}
+    .region-badge.region-other {{ background: #fbecec; color: #ac2c2c; }}
+    .region-badge.region-unknown {{ background: #fff3da; color: #8f5f0a; }}
     .signals {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }}
     .signal {{
       background: #f0f4f8;
@@ -639,7 +709,7 @@ def _render_html(
       main {{ padding: 14px; }}
       .toolbar input {{ flex: 1 1 100%; min-width: 0; }}
       .toolbar .btn {{ flex: 1 1 auto; min-width: 0; padding: 11px 8px; font-size: 13px; }}
-      .toolbar label[for^="ftopic-"] {{ flex-basis: 46%; }}
+      .toolbar label[for^="ftopic-"], .toolbar label[for^="fregion-"] {{ flex-basis: 46%; }}
       .card-head {{
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);
@@ -683,6 +753,7 @@ def _render_html(
     <input id="search" type="search" placeholder="Поиск по названию, заказчику, причине, категории...">
     {score_labels}
     {topic_buttons}
+    {region_labels}
   </div>
   {errors_html}
   <div id="cards">

@@ -211,6 +211,48 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
     assert service._will_recheck(high, make_analysis(score=10)) is False
 
 
+def test_load_suitable_results_drops_outside_region(config, db):
+    from tender_bot.textutils import now_iso
+
+    service = make_service(config, db, FakeNotifier())
+
+    local = db.upsert_tender(
+        make_tender(external_id="local", title="Ремонт в Витебске", delivery_place="г. Витебск, ул. 1")
+    )
+    db.save_analysis(local, make_analysis(score=7, analyzed_at=now_iso()))
+
+    far = db.upsert_tender(
+        make_tender(external_id="far", title="Ремонт в Орше", delivery_place="г. Орша, ул. 1")
+    )
+    db.save_analysis(far, make_analysis(score=7, analyzed_at=now_iso()))
+
+    rail = db.upsert_tender(
+        make_tender(external_id="rail", title="Укладка рельсов", delivery_place="г. Могилев")
+    )
+    db.save_analysis(rail, make_analysis(score=7, category="ЖД-работы", analyzed_at=now_iso()))
+
+    results = service._load_suitable_results(new_ids=set(), min_score=6)
+    ids = [r.tender.external_id for r in results]
+    assert "local" in ids
+    assert "rail" in ids  # Железка — по всей РБ
+    assert "far" not in ids  # другой регион вне Витебска/района
+
+
+def test_notify_result_skips_outside_region(config, db):
+    from tender_bot.textutils import now_iso
+
+    notifier = FakeNotifier()
+    service = make_service(config, db, notifier)
+    far = db.upsert_tender(
+        make_tender(external_id="far", title="Ремонт в Полоцке", delivery_place="г. Полоцк")
+    )
+    analysis = make_analysis(score=10, analyzed_at=now_iso())
+    db.save_analysis(far, analysis)
+
+    assert service._notify_result(far, analysis, False, RunStats()) is False
+    assert notifier.sent == []
+
+
 def test_load_suitable_results_includes_tenders_outside_current_window(config, db):
     from tender_bot.textutils import now_iso
 

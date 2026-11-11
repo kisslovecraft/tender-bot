@@ -36,6 +36,7 @@ from .topics import (
     TOPIC_ORDER,
     TOPIC_RAILWAY,
     assign_topic,
+    region_allowed,
     topic_label,
 )
 from .sources.goszakupki import GoszakupkiSource
@@ -233,13 +234,16 @@ class TenderBotService:
                 continue
             if is_expired(tender.deadline):
                 continue
-            results.append(
-                TenderResult(
-                    tender=tender,
-                    analysis=analysis,
-                    is_new=tender.external_id in new_ids,
-                )
+            result = TenderResult(
+                tender=tender,
+                analysis=analysis,
+                is_new=tender.external_id in new_ids,
             )
+            # Regional scope: construction/equipment only in Vitebsk city +
+            # Vitebsk district (unknown kept, others dropped); railway is RB-wide.
+            if not region_allowed(result):
+                continue
+            results.append(result)
         results.sort(key=_deadline_sort_key)
         return results
 
@@ -259,6 +263,8 @@ class TenderBotService:
         if self.db.is_notified(tender.source, tender.external_id):
             return False
         result = TenderResult(tender=tender, analysis=analysis)
+        if not region_allowed(result):
+            return False
         sent = self.notifier.send_results(
             [result], message_thread_id=self._topic_thread(assign_topic(result))
         )

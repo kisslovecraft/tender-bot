@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from tender_bot.models import Analysis, Tender, TenderResult
 from tender_bot.topics import (
+    REGION_OTHER,
+    REGION_UNKNOWN,
+    REGION_VITEBSK,
     TOPIC_CONSTRUCTION,
     TOPIC_EQUIPMENT,
     TOPIC_RAILWAY,
     TOPIC_ORDER,
     assign_topic,
+    classify_region_text,
+    region_allowed,
+    tender_region,
     topic_label,
 )
 
@@ -98,3 +104,77 @@ def test_construction_does_not_leak_equipment_keyword():
         assign_topic(make_result("ремонт помещений", "Текущий ремонт кабинетов"))
         == TOPIC_CONSTRUCTION
     )
+
+
+def test_classify_region_vitebsk():
+    for text in (
+        "Республика Беларусь, Витебская область, г. Витебск, ул. Гоголя, 2",
+        "210010, г. Витебск, ул. Суворова, 16",
+        "Витебский район, аг. Задубровье, ул. Садовая, 19",
+        "Витебская обл., Витебский р-н, д. Новка",
+    ):
+        assert classify_region_text(text) == REGION_VITEBSK, text
+
+
+def test_classify_region_other():
+    for text in (
+        "г. Полоцк, ул. Войкова, 5",
+        "Витебская область, Оршанский р-н, РМТК",
+        "г.Орша, ул.Ленина, 59",
+        "Могилевская область, г. Могилев",
+        "Республика Беларусь, Минск",
+    ):
+        assert classify_region_text(text) == REGION_OTHER, text
+
+
+def test_classify_region_unknown():
+    for text in (
+        "В соответствии с документацией о закупке (прилагается отдельным файлом).",
+        "Согласно техническому заданию.",
+        "Витебская область",
+        "",
+    ):
+        assert classify_region_text(text) == REGION_UNKNOWN, text
+
+
+def test_region_allowed_railway_anywhere():
+    result = make_result("ЖД-работы", "Укладка рельсов")
+    result.tender.delivery_place = "г. Могилев"
+    assert region_allowed(result) is True
+
+    result.tender.region = "Могилевская область"
+    result.tender.delivery_place = ""
+    assert region_allowed(result) is True
+
+
+def test_region_allowed_construction_equipment_local_only():
+    for category, title in (("ремонт", "Текущий ремонт кровли"), ("техника", "Аренда экскаватора")):
+        local = make_result(category, title)
+        local.tender.delivery_place = "г. Витебск, ул. 1"
+        assert region_allowed(local) is True
+
+        raion = make_result(category, title)
+        raion.tender.delivery_place = "Витебский район, аг. Добросельцы"
+        assert region_allowed(raion) is True
+
+        unknown = make_result(category, title)
+        unknown.tender.delivery_place = "согласно документации"
+        assert region_allowed(unknown) is True
+
+        far = make_result(category, title)
+        far.tender.delivery_place = "г. Орша, ул. 1"
+        assert region_allowed(far) is False
+
+        far2 = make_result(category, title)
+        far2.tender.delivery_place = "г. Полоцк"
+        assert region_allowed(far2) is False
+
+
+def test_tender_region_uses_delivery_place_then_region():
+    result = make_result("ремонт", "Ремонт")
+    result.tender.delivery_place = ""
+    result.tender.region = "Витебская область"
+    assert tender_region(result.tender) == REGION_UNKNOWN
+
+    result.tender.delivery_place = "г. Витебск"
+    assert tender_region(result.tender) == REGION_VITEBSK
