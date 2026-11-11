@@ -191,9 +191,9 @@ def make_stats(**overrides) -> dict:
         "date_from": "07.11.2026",
         "date_to": "09.11.2026",
         "collected": 100,
-        "known": 80,
-        "new_count": 20,
-        "candidates": 15,
+        "known": 85,
+        "new_count": 15,
+        "candidates": 11,
         "analyzed": 12,
         "analyzed_first": 10,
         "reanalyzed": 1,
@@ -203,6 +203,9 @@ def make_stats(**overrides) -> dict:
         "skipped_expired": 2,
         "skipped_negative": 2,
         "skipped_other": 0,
+        "skipped_new": 4,
+        "skipped_repeat": 1,
+        "deferred": 1,
         "failed": 0,
         "results": 3,
         "telegram_sent": 1,
@@ -229,6 +232,10 @@ def test_report_funnel_and_skipped_list(config):
     assert "впервые: 10" in html_text
     assert "повторных анализов: 2" in html_text
     assert "остаются в базе" in html_text
+    assert "Новые: <b>15</b>" in html_text
+    assert "оценено ИИ впервые: 10" in html_text
+    assert "Повторно проверено из базы: <b>2</b>" in html_text
+    assert "Отложено на следующий цикл: <b>1</b>" in html_text
     assert "Канцелярия" in html_text
     assert "исключено предфильтром: канцелярия" in html_text
     assert "Отсеяно без ИИ: 5 — показать, что именно и почему" in html_text

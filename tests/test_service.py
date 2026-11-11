@@ -288,11 +288,14 @@ def test_funnel_lines_are_readable_and_consistent():
         collected=1289,
         known=1183,
         new_count=106,
-        candidates=106,
+        candidates=110,
         skipped=14,
         skipped_status=6,
         skipped_expired=5,
         skipped_negative=3,
+        skipped_new=10,
+        skipped_repeat=4,
+        deferred=4,
         analyzed=117,
         analyzed_first=92,
         reanalyzed=14,
@@ -312,6 +315,12 @@ def test_funnel_lines_are_readable_and_consistent():
     assert "истёк срок: 5" in text
     assert "не наша тема: 3" in text
     assert "остаются в базе" in text
+    assert "Новые: 106" in text
+    assert "отсеяно без ИИ: 10" in text
+    assert "оценено ИИ впервые: 92" in text
+    assert "Повторно проверено из базы: 18" in text
+    assert "переоценено ИИ: 14" in text
+    assert "Отложено на следующий цикл: 4" in text
     assert "впервые: 92" in text
     assert "повторно: 25" in text
     assert "Подходящих сейчас: 53" in text

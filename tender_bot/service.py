@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
@@ -13,6 +13,7 @@ from .ai.ollama import OllamaClient, OllamaError
 from .config import Config
 from .db import Database
 from .digest import (
+    MORNING_HOUR,
     build_digest_caption,
     count_urgent,
     report_fingerprint,
@@ -48,6 +49,9 @@ class RunStats:
     skipped_expired: int = 0
     skipped_negative: int = 0
     skipped_other: int = 0
+    skipped_new: int = 0
+    skipped_repeat: int = 0
+    deferred: int = 0
     skipped_items: list[dict[str, str]] = field(default_factory=list)
     failed: int = 0
     results: int = 0
@@ -74,6 +78,9 @@ class RunStats:
             "skipped_expired": self.skipped_expired,
             "skipped_negative": self.skipped_negative,
             "skipped_other": self.skipped_other,
+            "skipped_new": self.skipped_new,
+            "skipped_repeat": self.skipped_repeat,
+            "deferred": self.deferred,
             "skipped_items": self.skipped_items,
             "failed": self.failed,
             "results": self.results,
@@ -121,6 +128,22 @@ def funnel_lines(stats: RunStats) -> list[str]:
             f"{stats.skipped}{detail} — это нормально: очевидно неподходящие "
             "закупки (продукты, мебель, канцелярия и т.п.) и закупки с "
             "истёкшим сроком подачи. Они не теряются — остаются в базе."
+        )
+    if stats.new_count:
+        sentences.append(
+            f"Новые: {stats.new_count} — отсеяно без ИИ: {stats.skipped_new}, "
+            f"оценено ИИ впервые: {stats.analyzed_first}."
+        )
+    if stats.skipped_repeat or stats.reanalyzed:
+        sentences.append(
+            f"Повторно проверено из базы: "
+            f"{stats.skipped_repeat + stats.reanalyzed} — отсеяно без ИИ: "
+            f"{stats.skipped_repeat}, переоценено ИИ: {stats.reanalyzed}."
+        )
+    if stats.deferred:
+        sentences.append(
+            f"Отложено на следующий цикл: {stats.deferred} "
+            "(лимит или остановка)."
         )
     if stats.analyzed:
         sentences.append(
@@ -256,16 +279,22 @@ class TenderBotService:
         try:
             if stats.report_paths is None:
                 return
-            path = stats.report_paths.latest_html
-            if not path.exists():
-                log.warning("Дайджест не отправлен: нет файла %s", path)
+            html_path = stats.report_paths.latest_html
+            data_path = stats.report_paths.json
+            if not html_path.exists() or not data_path.exists():
+                log.warning("Дайджест не отправлен: нет файла %s", html_path)
                 return
-            current_hash = report_fingerprint(path)
+            # Hash only the tender data: the HTML header and funnel change every
+            # cycle and must not trigger a new digest on their own.
+            current_hash = report_fingerprint(data_path)
+            now = datetime.now()
             send, reason = should_send_digest(
                 mode=self.config.telegram_send_report,
                 last_sent_at=self.db.get_state("digest_sent_at"),
+                last_morning_at=self.db.get_state("digest_morning_at"),
                 last_hash=self.db.get_state("digest_hash"),
                 current_hash=current_hash,
+                now=now,
             )
             if not send:
                 log.info("Дайджест не отправлен: %s", reason)
@@ -275,9 +304,13 @@ class TenderBotService:
                 report_results,
                 urgent_count=count_urgent(report_results),
             )
-            self.notifier.send_document(path, caption)
-            self.db.set_state("digest_sent_at", now_iso())
+            self.notifier.send_document(html_path, caption)
+            self.db.set_state("digest_sent_at", now.isoformat(timespec="seconds"))
             self.db.set_state("digest_hash", current_hash)
+            if self.config.telegram_send_report == "changes" and now.hour >= MORNING_HOUR:
+                self.db.set_state(
+                    "digest_morning_at", now.isoformat(timespec="seconds")
+                )
             log.info(
                 "Telegram: отправлен HTML-дайджест (%d тендеров, причина: %s)",
                 len(report_results),
@@ -422,6 +455,7 @@ class TenderBotService:
                 model=self.config.ollama_model,
             ):
                 continue
+            is_repeat = tender.external_id in previously_analyzed
             skip, reason = prefilter(tender, self.config)
             if skip:
                 analysis = Analysis(
@@ -436,6 +470,10 @@ class TenderBotService:
                 )
                 self.db.save_analysis(tender, analysis)
                 stats.skipped += 1
+                if is_repeat:
+                    stats.skipped_repeat += 1
+                else:
+                    stats.skipped_new += 1
                 kind = skip_reason_kind(reason)
                 setattr(stats, skip_kind_counter.get(kind, "skipped_other"), getattr(stats, skip_kind_counter.get(kind, "skipped_other")) + 1)
                 if len(stats.skipped_items) < 300:
@@ -445,10 +483,12 @@ class TenderBotService:
                 continue
             candidates.append(tender)
 
+        candidates_before_limit = len(candidates)
         if limit is not None and limit > 0:
             candidates = candidates[:limit]
         if self.config.ai_max_candidates > 0:
             candidates = candidates[: self.config.ai_max_candidates]
+        stats.deferred = max(0, candidates_before_limit - len(candidates))
 
         stats.candidates = len(candidates)
         log.info(
@@ -498,6 +538,11 @@ class TenderBotService:
                 and not self._will_recheck(tender, analysis)
             ):
                 self._notify_result(tender, analysis, no_telegram, stats)
+
+        # Candidates skipped by --limit, AI_MAX_CANDIDATES or a stop request
+        # remain unprocessed until the next cycle.
+        processed_candidates = stats.analyzed_first + stats.reanalyzed
+        stats.deferred += max(0, stats.candidates - processed_candidates)
 
         preliminary: list[TenderResult] = []
         for tender in stored:
@@ -581,7 +626,10 @@ class TenderBotService:
             return (parsed is None, parsed or date.max, -result.analysis.score)
 
         final_results.sort(key=_deadline_sort_key)
-        report_results = final_results[: self.config.report_top_n]
+        # The digest and latest.html contain ALL currently suitable tenders.
+        # REPORT_TOP_N is kept for backward compatibility but no longer caps
+        # the report: the client must see the full list.
+        report_results = final_results
         stats.results = len(final_results)
 
         for result in preliminary:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+import requests
 
 from tender_bot.models import Analysis, Tender, TenderResult
 from tender_bot.telegram import TelegramError, TelegramNotifier
@@ -162,3 +163,31 @@ def test_send_document_retries_after_429(monkeypatch, tmp_path):
     notifier.send_document(path, "Сводка")
 
     assert len(session.posts) == 2
+
+
+def test_send_document_retries_with_full_file_content(monkeypatch, tmp_path):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+
+    class FlakySession:
+        def __init__(self):
+            self.calls = 0
+            self.payloads: list[bytes] = []
+
+        def post(self, url, **kwargs):
+            self.calls += 1
+            self.payloads.append(kwargs["files"]["document"][1])
+            if self.calls == 1:
+                raise requests.ConnectionError("network")
+            return FakeResponse(status_code=200, ok=True)
+
+    session = FlakySession()
+    notifier.session = session  # type: ignore[assignment]
+
+    path = tmp_path / "latest.html"
+    path.write_text("<html>дайджест</html>", encoding="utf-8")
+    notifier.send_document(path, "Сводка")
+
+    expected = "<html>дайджест</html>".encode("utf-8")
+    assert session.calls == 2
+    assert session.payloads == [expected, expected]

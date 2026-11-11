@@ -52,29 +52,31 @@ class TelegramNotifier:
 
     def send_document(self, path: Path, caption: str = "") -> None:
         """Send a file (e.g. the HTML digest) with a short caption."""
-        with open(path, "rb") as handle:
-            response, data = self._post_file(
-                "/sendDocument",
-                files={"document": (path.name, handle, "text/html")},
-                data={
-                    "chat_id": self.chat_id,
-                    "caption": caption[:1024],
-                    "parse_mode": "HTML",
-                },
+        # Read once into memory: a retry must resend the same bytes instead of
+        # an already exhausted file handle.
+        content = path.read_bytes()
+        response, data = self._post_file(
+            "/sendDocument",
+            files={"document": (path.name, content, "text/html")},
+            data={
+                "chat_id": self.chat_id,
+                "caption": caption[:1024],
+                "parse_mode": "HTML",
+            },
+        )
+        if response.status_code == 429:
+            retry_after = 5
+            try:
+                retry_after = int(data.get("parameters", {}).get("retry_after", 5))
+            except (TypeError, ValueError):
+                pass
+            log.warning("Telegram 429 при отправке файла, пауза %d с", retry_after)
+            time.sleep(max(1, retry_after))
+            raise TelegramError("429")
+        if not data.get("ok"):
+            raise TelegramError(
+                str(data.get("description", "неизвестная ошибка"))
             )
-            if response.status_code == 429:
-                retry_after = 5
-                try:
-                    retry_after = int(data.get("parameters", {}).get("retry_after", 5))
-                except (TypeError, ValueError):
-                    pass
-                log.warning("Telegram 429 при отправке файла, пауза %d с", retry_after)
-                time.sleep(max(1, retry_after))
-                raise TelegramError("429")
-            if not data.get("ok"):
-                raise TelegramError(
-                    str(data.get("description", "неизвестная ошибка"))
-                )
 
     def _post_with_retry(self, path: str, json: dict) -> str:
         """POST JSON with retries; returns empty string on success, else last error."""

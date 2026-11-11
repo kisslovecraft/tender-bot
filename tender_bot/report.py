@@ -230,6 +230,26 @@ def _funnel_html(stats: dict) -> str:
             "т.п.) и закупки с истёкшим сроком подачи. Они не теряются — "
             "остаются в базе."
         )
+    new_count = int(stats.get("new_count") or 0)
+    if new_count:
+        lines.append(
+            f"Новые: <b>{new_count}</b> — отсеяно без ИИ: "
+            f"{int(stats.get('skipped_new') or 0)}, оценено ИИ впервые: "
+            f"{int(stats.get('analyzed_first') or 0)}."
+        )
+    skipped_repeat = int(stats.get("skipped_repeat") or 0)
+    reanalyzed = int(stats.get("reanalyzed") or 0)
+    if skipped_repeat or reanalyzed:
+        lines.append(
+            f"Повторно проверено из базы: <b>{skipped_repeat + reanalyzed}</b> — "
+            f"отсеяно без ИИ: {skipped_repeat}, переоценено ИИ: {reanalyzed}."
+        )
+    deferred = int(stats.get("deferred") or 0)
+    if deferred:
+        lines.append(
+            f"Отложено на следующий цикл: <b>{deferred}</b> "
+            "(лимит или остановка)."
+        )
     analyzed = int(stats.get("analyzed") or 0)
     if analyzed:
         lines.append(

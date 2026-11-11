@@ -25,16 +25,14 @@ URGENT_DAYS = 3
 
 
 def report_fingerprint(path: Path) -> str:
-    """Stable content hash of the report, ignoring the generated timestamp.
+    """Stable content hash of the report data (JSON).
 
-    Uses only the ``<main>`` block so an unchanged tender set produces the same
-    fingerprint even though the header says "Сформировано: <time>".
+    The JSON report contains only tender data and has no generated timestamps,
+    funnel counters or ``НОВЫЙ``/``СРОЧНО`` badges. Therefore an unchanged
+    tender list produces the same fingerprint even though every cycle writes
+    a new HTML report.
     """
-    text = path.read_text(encoding="utf-8")
-    start = text.find("<main>")
-    end = text.find("</main>")
-    body = text[start:end] if 0 <= start < end else text
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _parse_sent_at(value: str | None) -> date | None:
@@ -50,11 +48,17 @@ def should_send_digest(
     *,
     mode: str,
     last_sent_at: str | None,
+    last_morning_at: str | None,
     last_hash: str | None,
     current_hash: str,
     now: datetime | None = None,
 ) -> tuple[bool, str]:
-    """Decide whether to send the digest. Returns (send, reason)."""
+    """Decide whether to send the digest. Returns (send, reason).
+
+    ``changes`` sends on any content change and additionally guarantees one
+    morning delivery per day (from 08:00), even if a change-triggered report
+    was already sent earlier that night.
+    """
     now = now or datetime.now()
     if mode == "always":
         return True, "always"
@@ -66,11 +70,12 @@ def should_send_digest(
     # mode == "changes"
     if last_hash != current_hash:
         return True, "отчёт изменился"
-    if sent_date is None or sent_date < now.date():
-        if now.time() >= time(MORNING_HOUR):
-            return True, "ежедневная отправка (утро)"
-        return False, "изменений нет, ежедневная отправка ещё не наступила"
-    return False, "без изменений"
+    morning_date = _parse_sent_at(last_morning_at)
+    if morning_date is not None and morning_date >= now.date():
+        return False, "без изменений"
+    if now.time() >= time(MORNING_HOUR):
+        return True, "ежедневная отправка (утро)"
+    return False, "изменений нет, ежедневная отправка ещё не наступила"
 
 
 def count_urgent(
@@ -95,7 +100,11 @@ def count_urgent(
 def build_digest_caption(stats: dict, results: list, urgent_count: int | None = None) -> str:
     """2-3 line caption for the digest document."""
     results_count = int(stats.get("results") or 0)
-    new_count = int(stats.get("new_count") or 0)
+    if results:
+        # Count only tenders that are actually in the digest and marked new.
+        new_count = sum(1 for result in results if getattr(result, "is_new", False))
+    else:
+        new_count = int(stats.get("new_count") or 0)
     skipped = int(stats.get("skipped") or 0)
     telegram_sent = int(stats.get("telegram_sent") or 0)
     if urgent_count is None:
