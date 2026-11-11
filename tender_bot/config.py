@@ -61,6 +61,8 @@ class Config:
 
     ollama_url: str
     ollama_model: str
+    ollama_wait_seconds: float
+    ollama_wait_interval: float
     ai_min_score: int
     ai_num_ctx: int
     ai_num_predict: int
@@ -125,6 +127,8 @@ class Config:
             skip_status_keywords=_list(os.getenv("SKIP_STATUS_KEYWORDS")),
             ollama_url=os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/"),
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b").strip(),
+            ollama_wait_seconds=_float(os.getenv("OLLAMA_WAIT_SECONDS"), 120.0),
+            ollama_wait_interval=_float(os.getenv("OLLAMA_WAIT_INTERVAL_SECONDS"), 5.0),
             ai_min_score=_int(os.getenv("AI_MIN_SCORE"), 6),
             ai_num_ctx=_int(os.getenv("AI_NUM_CTX"), 8192),
             ai_num_predict=_int(os.getenv("AI_NUM_PREDICT"), 400),
@@ -201,6 +205,10 @@ class Config:
             raise ValueError("MAX_RETRIES должен быть >= 1")
         if self.ai_retries < 1:
             raise ValueError("AI_RETRIES должен быть >= 1")
+        if self.ollama_wait_seconds < 0:
+            raise ValueError("OLLAMA_WAIT_SECONDS должен быть >= 0")
+        if self.ollama_wait_interval <= 0:
+            raise ValueError("OLLAMA_WAIT_INTERVAL_SECONDS должен быть > 0")
         if self.heartbeat_stale_hours < 1:
             raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
         if not 0 <= self.ai_error_alert_rate <= 1:

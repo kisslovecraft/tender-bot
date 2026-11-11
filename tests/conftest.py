@@ -29,6 +29,8 @@ def build_config(tmp_path: Path, **overrides) -> Config:
         skip_status_keywords=("отмен", "завершен"),
         ollama_url="http://localhost:11434",
         ollama_model="qwen2.5:7b",
+        ollama_wait_seconds=0.0,
+        ollama_wait_interval=5.0,
         ai_min_score=6,
         ai_num_ctx=8192,
         ai_num_predict=400,

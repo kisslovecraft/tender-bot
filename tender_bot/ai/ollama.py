@@ -56,6 +56,44 @@ def _model_matches(available: str, requested: str) -> bool:
     return False
 
 
+def wait_for_ollama(
+    client: "OllamaClient",
+    timeout: float,
+    interval: float = 5.0,
+    *,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> None:
+    """Wait until Ollama responds, then return.
+
+    At Windows startup the bot's scheduled task can start before Ollama has
+    finished launching, so a single immediate check produces false "Ollama
+    недоступна" alerts. Re-check for ``timeout`` seconds before giving up.
+    The last ``OllamaError`` is re-raised when the timeout expires.
+    """
+    deadline = clock() + max(0.0, timeout)
+    warned = False
+    while True:
+        try:
+            client.check_model()
+        except OllamaError:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise
+            if not warned:
+                log.warning(
+                    "Ollama пока недоступна, ждём запуска до %.0f сек. "
+                    "Проверьте, что приложение Ollama запущено.",
+                    remaining,
+                )
+                warned = True
+            sleep(min(interval, remaining))
+        else:
+            if warned:
+                log.info("Ollama доступна, продолжаем цикл")
+            return
+
+
 class OllamaClient:
     def __init__(self, config: Config):
         self.config = config

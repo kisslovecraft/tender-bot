@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
-from .ai.ollama import OllamaClient, OllamaError
+from .ai.ollama import OllamaClient, OllamaError, wait_for_ollama
 from .config import Config
 from .db import Database
 from .digest import (
@@ -358,7 +358,11 @@ class TenderBotService:
         self.db.init()
         self.health.check_heartbeat()
         try:
-            self.ollama.check_model()
+            wait_for_ollama(
+                self.ollama,
+                timeout=self.config.ollama_wait_seconds,
+                interval=self.config.ollama_wait_interval,
+            )
         except OllamaError as exc:
             self.health.alert_once(
                 "ollama",

@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from tender_bot.ai.ollama import _model_matches, parse_json_object
+from tender_bot.ai.ollama import (
+    OllamaError,
+    _model_matches,
+    parse_json_object,
+    wait_for_ollama,
+)
 
 
 def test_parse_json_object_plain():
@@ -48,3 +53,72 @@ def test_parse_json_object_rejects_non_object_or_broken_json():
 )
 def test_model_matches(available, requested, expected):
     assert _model_matches(available, requested) is expected
+
+
+class FlakyOllama:
+    def __init__(self, failures: int):
+        self.failures = failures
+        self.calls = 0
+
+    def check_model(self) -> None:
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise OllamaError("connection refused")
+
+
+def test_wait_for_ollama_retries_until_available():
+    client = FlakyOllama(failures=2)
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    wait_for_ollama(
+        client,
+        timeout=10,
+        interval=2,
+        clock=lambda: now[0],
+        sleep=sleep,
+    )
+
+    assert client.calls == 3
+    assert sleeps == [2.0, 2.0]
+
+
+def test_wait_for_ollama_raises_after_timeout():
+    client = FlakyOllama(failures=99)
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    with pytest.raises(OllamaError):
+        wait_for_ollama(
+            client,
+            timeout=3,
+            interval=2,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+
+    assert client.calls == 3
+    assert sleeps == [2.0, 1.0]
+
+
+def test_wait_for_ollama_checks_once_when_timeout_is_zero():
+    client = FlakyOllama(failures=99)
+
+    with pytest.raises(OllamaError):
+        wait_for_ollama(
+            client,
+            timeout=0,
+            interval=1,
+            clock=lambda: 0.0,
+            sleep=lambda seconds: None,
+        )
+
+    assert client.calls == 1
