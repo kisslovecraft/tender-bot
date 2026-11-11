@@ -331,6 +331,24 @@ def test_report_renders_zero_counters(config):
     ) in html_text
 
 
+def test_report_mobile_layout_does_not_overflow(config):
+    paths = build_reports([make_result()], config, make_stats())
+    html_text = paths.html.read_text(encoding="utf-8")
+
+    assert "html { max-width: 100%; overflow-x: hidden; }" in html_text
+    assert "body {" in html_text and "overflow-x: hidden;" in html_text
+    assert (
+        ".card-head h2 { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }"
+        in html_text
+    )
+    assert (
+        ".badges { display: flex; flex-direction: column; gap: 6px; "
+        "align-items: flex-end; max-width: 100%; }"
+    ) in html_text
+    assert "grid-template-columns: auto minmax(0, 1fr);" in html_text
+    assert ".documents li { overflow-wrap: anywhere; }" in html_text
+
+
 def test_report_marks_three_day_deadline_urgent(config):
     from datetime import date, timedelta
 

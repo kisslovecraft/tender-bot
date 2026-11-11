@@ -360,8 +360,11 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
       --border: #c05621;
     }}
     * {{ box-sizing: border-box; }}
+    html {{ max-width: 100%; overflow-x: hidden; }}
     body {{
       margin: 0;
+      max-width: 100%;
+      overflow-x: hidden;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
       background: var(--bg);
       color: var(--text);
@@ -374,7 +377,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     }}
     header .wrap, main {{ max-width: 1180px; margin: 0 auto; }}
     h1 {{ margin: 0 0 6px; font-size: 26px; }}
-    .subtitle {{ color: #c9d6e2; margin: 0 0 18px; }}
+    .subtitle {{ color: #c9d6e2; margin: 0 0 18px; overflow-wrap: anywhere; }}
     .stats {{ display: flex; flex-wrap: wrap; gap: 10px; }}
     .stat {{
       background: rgba(255,255,255,.10);
@@ -392,6 +395,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
       padding: 12px 16px;
       margin: 0 0 16px;
       font-size: 13px;
+      overflow-wrap: anywhere;
     }}
     .funnel p {{ margin: 4px 0; }}
     details.skipped {{ margin-top: 6px; }}
@@ -408,7 +412,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     }}
     .toolbar input {{
       flex: 1 1 280px;
-      min-width: 220px;
+      min-width: 0;
       padding: 10px 12px;
       border: 1px solid var(--line);
       border-radius: 9px;
@@ -437,9 +441,9 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     .card.score-9 {{ border-left-color: var(--high); }}
     .card.score-7 {{ border-left-color: var(--good); }}
     .card.score-6 {{ border-left-color: var(--border); }}
-    .card-head {{ display: flex; gap: 12px; align-items: flex-start; }}
-    .card-head h2 {{ flex: 1 1 auto; }}
-    .badges {{ display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }}
+    .card-head {{ display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }}
+    .card-head h2 {{ flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }}
+    .badges {{ display: flex; flex-direction: column; gap: 6px; align-items: flex-end; max-width: 100%; }}
     .badge {{
       display: inline-block;
       font-size: 11px;
@@ -470,9 +474,9 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     .card h2 a {{ color: var(--text); text-decoration: none; }}
     .card h2 a:hover {{ color: var(--accent); text-decoration: underline; }}
     .meta {{ display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0 10px; }}
-    .meta-item {{ font-size: 13px; color: var(--text); }}
+    .meta-item {{ font-size: 13px; color: var(--text); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }}
     .meta-label {{ color: var(--muted); margin-right: 5px; }}
-    .reason {{ margin: 8px 0 10px; color: #2c3b4a; }}
+    .reason {{ margin: 8px 0 10px; color: #2c3b4a; overflow-wrap: anywhere; }}
     .signals {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }}
     .signal {{
       background: #f0f4f8;
@@ -496,7 +500,8 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     .documents {{ margin-top: 12px; }}
     .documents h4 {{ margin: 0 0 6px; font-size: 13px; }}
     .documents ul {{ margin: 0; padding-left: 18px; font-size: 13px; }}
-    .documents a {{ color: var(--accent); }}
+    .documents li {{ overflow-wrap: anywhere; }}
+    .documents a {{ color: var(--accent); overflow-wrap: anywhere; }}
     .errors {{
       background: #fff8f0;
       border: 1px solid #f0d4b8;
@@ -519,6 +524,22 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
     @media (max-width: 640px) {{
       header {{ padding: 20px 14px; }}
       main {{ padding: 14px; }}
+      .toolbar input {{ flex: 1 1 100%; min-width: 0; }}
+      .card-head {{
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        column-gap: 12px;
+        row-gap: 8px;
+      }}
+      .card-head .score {{ grid-column: 1; grid-row: 1; }}
+      .card-head h2 {{ grid-column: 2; grid-row: 1; }}
+      .card-head .badges {{
+        grid-column: 1 / -1;
+        grid-row: 2;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+      }}
       .score {{ width: 46px; height: 46px; font-size: 21px; padding-top: 8px; }}
       .card h2 {{ font-size: 16px; }}
     }}
