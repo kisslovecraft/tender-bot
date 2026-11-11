@@ -89,6 +89,10 @@ class Config:
     telegram_min_score: int
     telegram_top_n: int
     telegram_send_report: str
+    telegram_topics_enabled: bool
+    telegram_thread_railway: int
+    telegram_thread_construction: int
+    telegram_thread_equipment: int
 
     heartbeat_stale_hours: int
     ai_error_alert_rate: float
@@ -155,6 +159,10 @@ class Config:
             telegram_min_score=_int(os.getenv("TELEGRAM_MIN_SCORE"), 7),
             telegram_top_n=_int(os.getenv("TELEGRAM_TOP_N"), 20),
             telegram_send_report=os.getenv("TELEGRAM_SEND_REPORT", "changes").strip().lower(),
+            telegram_topics_enabled=_bool(os.getenv("TELEGRAM_TOPICS_ENABLED"), False),
+            telegram_thread_railway=_int(os.getenv("TELEGRAM_THREAD_RAILWAY"), 0),
+            telegram_thread_construction=_int(os.getenv("TELEGRAM_THREAD_CONSTRUCTION"), 0),
+            telegram_thread_equipment=_int(os.getenv("TELEGRAM_THREAD_EQUIPMENT"), 0),
             heartbeat_stale_hours=_int(os.getenv("HEARTBEAT_STALE_HOURS"), 12),
             ai_error_alert_rate=_float(os.getenv("AI_ERROR_ALERT_RATE"), 0.10),
             ai_error_alert_min_sample=_int(os.getenv("AI_ERROR_ALERT_MIN_SAMPLE"), 10),

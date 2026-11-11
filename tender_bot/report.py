@@ -319,9 +319,12 @@ def _funnel_html(stats: dict) -> str:
     return f'<div class="funnel">{paragraphs}{skipped_html}</div>'
 
 
-def _render_html(results: list[TenderResult], stats: dict) -> str:
+def _render_html(
+    results: list[TenderResult], stats: dict, topic_label: str | None = None
+) -> str:
     generated = datetime.now().strftime("%d.%m.%Y %H:%M")
     duration_text = _duration_text(stats.get("duration_sec"))
+    topic_suffix = f" · Тема: {topic_label}" if topic_label else ""
     cards = "".join(_card_html(result) for result in results)
     if not cards:
         cards = (
@@ -549,7 +552,7 @@ def _render_html(results: list[TenderResult], stats: dict) -> str:
 <header>
   <div class="wrap">
     <h1>Тендеры для ООО «АЛДЕН-КОРП»</h1>
-    <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · В списке: все актуальные подходящие · Сформировано: {generated}</p>
+    <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · В списке: все актуальные подходящие{topic_suffix} · Сформировано: {generated}</p>
     <div class="stats">
       <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано за окно</span></div>
       <div class="stat"><b>{_escape(stats.get('new_count', 0))}</b><span>новых</span></div>
@@ -686,6 +689,40 @@ def build_reports(results: list[TenderResult], config: Config, stats: dict) -> R
     log.info("JSON-отчёт: %s", json_path)
     log.info("CSV-отчёт: %s", csv_path)
     return ReportPaths(html=html_path, json=json_path, csv=csv_path, latest_html=latest_html)
+
+
+def write_topic_report(
+    results: list[TenderResult],
+    stats: dict,
+    config: Config,
+    tag: str,
+    topic_label: str,
+) -> tuple[Path, Path]:
+    """Write a self-contained per-topic HTML report plus its JSON data.
+
+    Used for Telegram forum topics: each topic gets its own digest file so a
+    thread only ever contains tenders relevant to that topic.
+    """
+    config.report_dir.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    html_path = config.report_dir / f"report_{timestamp}_{tag}.html"
+    json_path = config.report_dir / f"report_{timestamp}_{tag}.json"
+    latest = config.report_dir / f"latest_{tag}.html"
+
+    html_path.write_text(
+        _render_html(results, stats, topic_label=topic_label), encoding="utf-8"
+    )
+    json_path.write_text(
+        json.dumps(
+            [_result_to_dict(result) for result in results],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    shutil.copyfile(html_path, latest)
+    log.info("Топиковый HTML-отчёт: %s", html_path)
+    return html_path, json_path
 
 
 def open_report(path: Path) -> None:

@@ -108,6 +108,47 @@ class FakeSession:
         return self.resp
 
 
+def test_send_message_with_thread(monkeypatch):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession()
+    notifier.session = session  # type: ignore[assignment]
+
+    notifier.send_message("текст", message_thread_id=7)
+
+    url, kwargs = session.posts[0]
+    assert url.endswith("/sendMessage")
+    assert kwargs["json"]["chat_id"] == "42"
+    assert kwargs["json"]["message_thread_id"] == 7
+
+
+def test_send_message_omits_thread_when_unset(monkeypatch):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession()
+    notifier.session = session  # type: ignore[assignment]
+
+    notifier.send_message("текст")
+
+    url, kwargs = session.posts[0]
+    assert url.endswith("/sendMessage")
+    assert "message_thread_id" not in kwargs["json"]
+
+
+def test_send_results_passes_thread(monkeypatch):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession()
+    notifier.session = session  # type: ignore[assignment]
+
+    sent = notifier.send_results([make_result()], message_thread_id=9)
+
+    assert len(sent) == 1
+    url, kwargs = session.posts[0]
+    assert url.endswith("/sendMessage")
+    assert kwargs["json"]["message_thread_id"] == 9
+
+
 def test_send_document_posts_multipart(monkeypatch, tmp_path):
     monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
     notifier = TelegramNotifier("123456:TEST", "42")
@@ -125,6 +166,21 @@ def test_send_document_posts_multipart(monkeypatch, tmp_path):
     assert kwargs["data"]["parse_mode"] == "HTML"
     assert kwargs["files"]["document"][0] == "latest.html"
     assert kwargs["files"]["document"][2] == "text/html"
+
+
+def test_send_document_with_thread(monkeypatch, tmp_path):
+    monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession()
+    notifier.session = session  # type: ignore[assignment]
+
+    path = tmp_path / "latest.html"
+    path.write_text("<html>дайджест</html>", encoding="utf-8")
+    notifier.send_document(path, "Сводка", message_thread_id=9)
+
+    url, kwargs = session.posts[0]
+    assert url.endswith("/sendDocument")
+    assert kwargs["data"]["message_thread_id"] == 9
 
 
 def test_send_document_raises_on_rejection(monkeypatch, tmp_path):

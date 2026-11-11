@@ -134,6 +134,23 @@ def build_digest_caption(stats: dict, results: list, urgent_count: int | None = 
     return "\n".join(lines)
 
 
+def build_topic_caption(
+    label: str,
+    results: list,
+    urgent_count: int | None = None,
+) -> str:
+    """Short per-topic caption for a topic digest document."""
+    if urgent_count is None:
+        urgent_count = count_urgent(results)
+    new_count = sum(1 for result in results if getattr(result, "is_new", False))
+    return "\n".join(
+        [
+            f"{label}: <b>{len(results)}</b> подходящих тендеров — новых: {new_count}",
+            f"⏳ Срочных (до {URGENT_DAYS} дн.): {urgent_count}",
+        ]
+    )
+
+
 def trim_caption(caption: str, limit: int = 1024) -> str:
     text = (caption or "").strip()
     if len(text) <= limit:

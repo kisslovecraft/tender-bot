@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -12,12 +13,14 @@ from tender_bot.service import RunStats, TenderBotService
 class FakeNotifier:
     def __init__(self, fail: bool = False):
         self.sent: list[Tender] = []
+        self.threads: list[int | None] = []
         self.fail = fail
 
-    def send_results(self, results):
+    def send_results(self, results, message_thread_id=None):
         if self.fail:
             return []
         self.sent.extend(result.tender for result in results)
+        self.threads.extend([message_thread_id] * len(results))
         return list(results)
 
 
@@ -237,12 +240,12 @@ def test_load_suitable_results_includes_tenders_outside_current_window(config, d
 class DigestNotifier(FakeNotifier):
     def __init__(self, fail: bool = False):
         super().__init__(fail=fail)
-        self.documents: list[tuple[str, str]] = []
+        self.documents: list[tuple[str, str, int | None]] = []
 
-    def send_document(self, path, caption=""):
+    def send_document(self, path, caption="", message_thread_id=None):
         if self.fail:
             raise RuntimeError("file send failed")
-        self.documents.append((str(path), caption))
+        self.documents.append((str(path), caption, message_thread_id))
 
 
 def test_send_digest_sends_only_when_changed(config, db, tmp_path):
@@ -316,6 +319,140 @@ def test_send_digest_never_raises(config, db, tmp_path):
 
     service._send_digest(stats, [], no_telegram=False)  # must not raise
     assert db.get_state("digest_sent_at") is None  # failed -> not recorded
+
+
+def test_topic_thread_maps_config_to_thread_ids(config):
+    service = make_service(config, db=None, notifier=None)
+    service.config = replace(
+        config,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+    )
+    assert service._topic_thread("railway") == 2
+    assert service._topic_thread("construction") == 4
+    assert service._topic_thread("equipment") == 6
+    assert service._topic_thread("unknown") is None
+
+    service.config = replace(service.config, telegram_thread_equipment=0)
+    assert service._topic_thread("equipment") is None
+
+
+def test_notify_result_sends_to_topic_thread(config, db):
+    notifier = FakeNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+    )
+    tender = db.upsert_tender(make_tender(title="Укладка рельсов", deadline="31.12.2027"))
+    analysis = make_analysis(category="ЖД-работы")
+
+    assert service._notify_result(tender, analysis, False, RunStats()) is True
+    assert notifier.threads == [2]
+
+
+def test_send_digest_sends_per_topic_files(config, db, tmp_path):
+    import tender_bot.service as service_module
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_send_report="always",
+        telegram_topics_enabled=True,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+        report_dir=tmp_path / "reports",
+    )
+
+    rail = TenderResult(
+        tender=make_tender(external_id="rail", title="Укладка рельсов на стрелке"),
+        analysis=make_analysis(category="ЖД-работы"),
+    )
+    construction = TenderResult(
+        tender=make_tender(external_id="constr", title="Текущий ремонт кровли"),
+        analysis=make_analysis(category="ремонт кровли"),
+    )
+    equip = TenderResult(
+        tender=make_tender(external_id="equip", title="Аренда экскаватора"),
+        analysis=make_analysis(category="техника"),
+    )
+    stats = service_module.RunStats(collected=5, new_count=3, results=3, model="m")
+    stats.report_paths = build_reports(
+        [rail, construction, equip], service.config, stats.as_report_dict()
+    )
+
+    service._send_digest(stats, [rail, construction, equip], no_telegram=False)
+
+    assert len(notifier.documents) == 3
+    threads = {thread for _, _, thread in notifier.documents}
+    assert threads == {2, 4, 6}
+
+    contents: dict[int | None, str] = {}
+    for path, _, thread in notifier.documents:
+        contents[thread] = Path(path).read_text(encoding="utf-8")
+    assert "Укладка рельсов" in contents[2]
+    assert "Аренда экскаватора" not in contents[2]
+    assert "Текущий ремонт кровли" in contents[4]
+    assert "Аренда экскаватора" in contents[6]
+
+    for topic in ("railway", "construction", "equipment"):
+        assert db.get_state(f"digest_hash:{topic}")
+
+
+def test_send_digest_skips_unchanged_topics(config, db, tmp_path):
+    import tender_bot.service as service_module
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_send_report="changes",
+        telegram_topics_enabled=True,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+        report_dir=tmp_path / "reports",
+    )
+
+    def result(external_id: str, category: str, title: str) -> TenderResult:
+        return TenderResult(
+            tender=make_tender(external_id=external_id, title=title),
+            analysis=make_analysis(category=category),
+        )
+
+    rail = result("rail", "ЖД-работы", "Укладка рельсов")
+    construction = result("constr", "ремонт", "Текущий ремонт помещений")
+    stats = service_module.RunStats(collected=5, new_count=2, results=2, model="m")
+    stats.report_paths = build_reports(
+        [rail, construction], service.config, stats.as_report_dict()
+    )
+
+    service._send_digest(stats, [rail, construction], no_telegram=False)
+    assert len(notifier.documents) == 2
+
+    # Same content: nothing resent.
+    service._send_digest(stats, [rail, construction], no_telegram=False)
+    assert len(notifier.documents) == 2
+
+    # Only the railway topic changed -> only its file is resent.
+    rail2 = result("rail2", "ЖД-работы", "Замена шпал")
+    stats.report_paths = build_reports(
+        [rail, rail2, construction], service.config, stats.as_report_dict()
+    )
+    service._send_digest(stats, [rail, rail2, construction], no_telegram=False)
+    assert len(notifier.documents) == 3
+
+    threads_resent = [thread for _, _, thread in notifier.documents[2:]]
+    assert threads_resent == [2]
 
 
 def test_send_digest_respects_no_telegram(config, db):

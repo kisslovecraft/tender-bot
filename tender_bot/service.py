@@ -15,6 +15,7 @@ from .db import Database
 from .digest import (
     MORNING_HOUR,
     build_digest_caption,
+    build_topic_caption,
     count_urgent,
     report_fingerprint,
     should_send_digest,
@@ -27,6 +28,15 @@ from .report import (
     build_reports,
     funnel_lines as _report_funnel_lines,
     open_report,
+    write_topic_report,
+)
+from .topics import (
+    TOPIC_CONSTRUCTION,
+    TOPIC_EQUIPMENT,
+    TOPIC_ORDER,
+    TOPIC_RAILWAY,
+    assign_topic,
+    topic_label,
 )
 from .sources.goszakupki import GoszakupkiSource
 from .telegram import TelegramError, TelegramNotifier
@@ -248,8 +258,9 @@ class TenderBotService:
             return False
         if self.db.is_notified(tender.source, tender.external_id):
             return False
+        result = TenderResult(tender=tender, analysis=analysis)
         sent = self.notifier.send_results(
-            [TenderResult(tender=tender, analysis=analysis)]
+            [result], message_thread_id=self._topic_thread(assign_topic(result))
         )
         if not sent:
             return False
@@ -257,60 +268,147 @@ class TenderBotService:
         stats.telegram_sent += 1
         return True
 
+    def _topic_thread(self, topic: str) -> int | None:
+        threads = {
+            TOPIC_RAILWAY: self.config.telegram_thread_railway,
+            TOPIC_CONSTRUCTION: self.config.telegram_thread_construction,
+            TOPIC_EQUIPMENT: self.config.telegram_thread_equipment,
+        }
+        value = threads.get(topic) or 0
+        return value if value > 0 else None
+
     def _send_digest(
         self,
         stats: RunStats,
         report_results: list[TenderResult],
         no_telegram: bool,
     ) -> None:
-        """Send reports/latest.html per TELEGRAM_SEND_REPORT rules.
+        """Send HTML digests per TELEGRAM_SEND_REPORT rules.
 
-        Any failure is logged but never crashes the cycle.
+        With forum topics enabled each topic receives its own per-topic HTML
+        file and caption. Otherwise the whole list goes as one file to the
+        chat. Any failure is logged but never crashes the cycle.
         """
         if no_telegram or self.notifier is None:
             return
         try:
-            if stats.report_paths is None:
-                return
-            html_path = stats.report_paths.latest_html
-            data_path = stats.report_paths.json
-            if not html_path.exists() or not data_path.exists():
-                log.warning("Дайджест не отправлен: нет файла %s", html_path)
-                return
-            # Hash only the tender data: the HTML header and funnel change every
-            # cycle and must not trigger a new digest on their own.
-            current_hash = report_fingerprint(data_path)
-            now = datetime.now()
+            if self.config.telegram_topics_enabled:
+                self._send_topic_digests(stats, report_results)
+            else:
+                self._send_single_digest(stats, report_results)
+        except Exception as exc:
+            log.warning("Не удалось отправить HTML-дайджест: %s", exc)
+
+    def _send_single_digest(
+        self,
+        stats: RunStats,
+        report_results: list[TenderResult],
+    ) -> None:
+        """Send reports/latest.html as one file to the chat."""
+        if stats.report_paths is None:
+            return
+        html_path = stats.report_paths.latest_html
+        data_path = stats.report_paths.json
+        if not html_path.exists() or not data_path.exists():
+            log.warning("Дайджест не отправлен: нет файла %s", html_path)
+            return
+        # Hash only the tender data: the HTML header and funnel change every
+        # cycle and must not trigger a new digest on their own.
+        current_hash = report_fingerprint(data_path)
+        now = datetime.now()
+        send, reason = should_send_digest(
+            mode=self.config.telegram_send_report,
+            last_sent_at=self.db.get_state("digest_sent_at"),
+            last_morning_at=self.db.get_state("digest_morning_at"),
+            last_hash=self.db.get_state("digest_hash"),
+            current_hash=current_hash,
+            now=now,
+        )
+        if not send:
+            log.info("Дайджест не отправлен: %s", reason)
+            return
+        caption = build_digest_caption(
+            stats.as_report_dict(),
+            report_results,
+            urgent_count=count_urgent(report_results),
+        )
+        self.notifier.send_document(html_path, caption)
+        self.db.set_state("digest_sent_at", now.isoformat(timespec="seconds"))
+        self.db.set_state("digest_hash", current_hash)
+        if self.config.telegram_send_report == "changes" and now.hour >= MORNING_HOUR:
+            self.db.set_state(
+                "digest_morning_at", now.isoformat(timespec="seconds")
+            )
+        log.info(
+            "Telegram: отправлен HTML-дайджест (%d тендеров, причина: %s)",
+            len(report_results),
+            reason,
+        )
+
+    def _send_topic_digests(
+        self,
+        stats: RunStats,
+        report_results: list[TenderResult],
+    ) -> None:
+        """Send a separate self-contained HTML file into each forum topic."""
+        by_topic: dict[str, list[TenderResult]] = {
+            topic: [] for topic in TOPIC_ORDER
+        }
+        for result in report_results:
+            by_topic[assign_topic(result)].append(result)
+
+        now = datetime.now()
+        for topic in TOPIC_ORDER:
+            results = by_topic[topic]
+            if not results:
+                continue
+            thread = self._topic_thread(topic)
+            if thread is None:
+                log.debug(
+                    "Тема %s не задана в config, её дайджест не отправляю", topic
+                )
+                continue
+
+            html_path, json_path = write_topic_report(
+                results,
+                stats.as_report_dict(),
+                self.config,
+                tag=topic,
+                topic_label=topic_label(topic),
+            )
+            # Hash only the topic's tender data so an unchanged topic is not
+            # resent just because another topic changed.
+            current_hash = report_fingerprint(json_path)
             send, reason = should_send_digest(
                 mode=self.config.telegram_send_report,
                 last_sent_at=self.db.get_state("digest_sent_at"),
                 last_morning_at=self.db.get_state("digest_morning_at"),
-                last_hash=self.db.get_state("digest_hash"),
+                last_hash=self.db.get_state(f"digest_hash:{topic}"),
                 current_hash=current_hash,
                 now=now,
             )
             if not send:
-                log.info("Дайджест не отправлен: %s", reason)
-                return
-            caption = build_digest_caption(
-                stats.as_report_dict(),
-                report_results,
-                urgent_count=count_urgent(report_results),
+                log.info("Дайджест темы %s не отправлен: %s", topic, reason)
+                continue
+
+            caption = build_topic_caption(
+                topic_label(topic), results, urgent_count=count_urgent(results)
             )
-            self.notifier.send_document(html_path, caption)
+            self.notifier.send_document(
+                html_path, caption, message_thread_id=thread
+            )
+            self.db.set_state(f"digest_hash:{topic}", current_hash)
             self.db.set_state("digest_sent_at", now.isoformat(timespec="seconds"))
-            self.db.set_state("digest_hash", current_hash)
             if self.config.telegram_send_report == "changes" and now.hour >= MORNING_HOUR:
                 self.db.set_state(
                     "digest_morning_at", now.isoformat(timespec="seconds")
                 )
             log.info(
-                "Telegram: отправлен HTML-дайджест (%d тендеров, причина: %s)",
-                len(report_results),
+                "Telegram: отправлен HTML-дайджест %s (%d тендеров, причина: %s)",
+                topic_label(topic),
+                len(results),
                 reason,
             )
-        except Exception as exc:
-            log.warning("Не удалось отправить HTML-дайджест: %s", exc)
 
     def run_once(
         self,

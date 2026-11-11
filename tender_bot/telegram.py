@@ -39,30 +39,37 @@ class TelegramNotifier:
             raise TelegramError(f"Telegram getMe: {data.get('description', 'неизвестная ошибка')}")
         return data.get("result", {})
 
-    def send_message(self, text: str) -> None:
-        payload = {
+    def send_message(self, text: str, message_thread_id: int | None = None) -> None:
+        payload: dict = {
             "chat_id": self.chat_id,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
+        if message_thread_id:
+            payload["message_thread_id"] = message_thread_id
         last_error = self._post_with_retry("/sendMessage", json=payload)
         if last_error:
             raise TelegramError(f"не удалось отправить сообщение: {last_error}")
 
-    def send_document(self, path: Path, caption: str = "") -> None:
+    def send_document(
+        self, path: Path, caption: str = "", message_thread_id: int | None = None
+    ) -> None:
         """Send a file (e.g. the HTML digest) with a short caption."""
         # Read once into memory: a retry must resend the same bytes instead of
         # an already exhausted file handle.
         content = path.read_bytes()
+        data: dict = {
+            "chat_id": self.chat_id,
+            "caption": caption[:1024],
+            "parse_mode": "HTML",
+        }
+        if message_thread_id:
+            data["message_thread_id"] = message_thread_id
         response, data = self._post_file(
             "/sendDocument",
             files={"document": (path.name, content, "text/html")},
-            data={
-                "chat_id": self.chat_id,
-                "caption": caption[:1024],
-                "parse_mode": "HTML",
-            },
+            data=data,
         )
         if response.status_code == 429:
             retry_after = 5
@@ -173,11 +180,17 @@ class TelegramNotifier:
         lines.append(f'🔗 <a href="{url}">Открыть тендер</a>')
         return "\n".join(lines)
 
-    def send_results(self, results: list[TenderResult]) -> list[TenderResult]:
+    def send_results(
+        self, results: list[TenderResult], message_thread_id: int | None = None
+    ) -> list[TenderResult]:
         sent: list[TenderResult] = []
         for result in results:
             try:
-                self.send_message(self._format_result(result))
+                text = self._format_result(result)
+                if message_thread_id:
+                    self.send_message(text, message_thread_id)
+                else:
+                    self.send_message(text)
                 sent.append(result)
                 log.info(
                     "Telegram: отправлен %s (%d/10) %s",
