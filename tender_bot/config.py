@@ -63,6 +63,9 @@ class Config:
     ollama_model: str
     ollama_wait_seconds: float
     ollama_wait_interval: float
+    ollama_autostart: bool
+    ollama_stop_after_run: bool
+    ollama_executable: str
     ai_min_score: int
     ai_num_ctx: int
     ai_num_predict: int
@@ -129,6 +132,9 @@ class Config:
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b").strip(),
             ollama_wait_seconds=_float(os.getenv("OLLAMA_WAIT_SECONDS"), 120.0),
             ollama_wait_interval=_float(os.getenv("OLLAMA_WAIT_INTERVAL_SECONDS"), 5.0),
+            ollama_autostart=_bool(os.getenv("OLLAMA_AUTOSTART"), True),
+            ollama_stop_after_run=_bool(os.getenv("OLLAMA_STOP_AFTER_RUN"), True),
+            ollama_executable=os.getenv("OLLAMA_EXECUTABLE", "ollama").strip() or "ollama",
             ai_min_score=_int(os.getenv("AI_MIN_SCORE"), 6),
             ai_num_ctx=_int(os.getenv("AI_NUM_CTX"), 8192),
             ai_num_predict=_int(os.getenv("AI_NUM_PREDICT"), 400),
@@ -209,6 +215,8 @@ class Config:
             raise ValueError("OLLAMA_WAIT_SECONDS должен быть >= 0")
         if self.ollama_wait_interval <= 0:
             raise ValueError("OLLAMA_WAIT_INTERVAL_SECONDS должен быть > 0")
+        if not self.ollama_executable:
+            raise ValueError("OLLAMA_EXECUTABLE не должен быть пустым")
         if self.heartbeat_stale_hours < 1:
             raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
         if not 0 <= self.ai_error_alert_rate <= 1:

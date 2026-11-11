@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
-from .ai.ollama import OllamaClient, OllamaError, wait_for_ollama
+from .ai.ollama import OllamaClient, OllamaError, OllamaLifecycle, wait_for_ollama
 from .config import Config
 from .db import Database
 from .digest import (
@@ -139,6 +139,7 @@ class TenderBotService:
         )
         self.source = GoszakupkiSource(self.http, config)
         self.ollama = OllamaClient(config)
+        self.ollama_lifecycle = OllamaLifecycle(config)
         self.notifier = (
             TelegramNotifier(config.telegram_bot_token, config.telegram_chat_id)
             if config.telegram_enabled
@@ -328,6 +329,12 @@ class TenderBotService:
         except Exception as exc:
             self._alert_cycle_exception(exc)
             raise
+        finally:
+            # Stop only the Ollama process this cycle started. A server that
+            # was already running belongs to the user and stays untouched.
+            lifecycle = getattr(self, "ollama_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.stop()
 
     def _alert_cycle_exception(self, exc: Exception) -> None:
         try:
@@ -358,6 +365,9 @@ class TenderBotService:
         self.db.init()
         self.health.check_heartbeat()
         try:
+            lifecycle = getattr(self, "ollama_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.ensure_running(self.ollama)
             wait_for_ollama(
                 self.ollama,
                 timeout=self.config.ollama_wait_seconds,

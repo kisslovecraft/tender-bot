@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import subprocess
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -92,6 +95,134 @@ def wait_for_ollama(
             if warned:
                 log.info("Ollama доступна, продолжаем цикл")
             return
+
+
+class OllamaLifecycle:
+    """Start Ollama for a bot cycle and stop only the process the bot started.
+
+    A server that is already running (tray app or a manual ``ollama serve``)
+    belongs to the user and is never stopped by the bot.
+    """
+
+    def __init__(self, config: Config):
+        self.config = config
+        self._process: subprocess.Popen[bytes] | None = None
+
+    @property
+    def owned_pid(self) -> int | None:
+        return self._process.pid if self._process is not None else None
+
+    @staticmethod
+    def _available(client: "OllamaClient") -> bool:
+        try:
+            client.list_models()
+        except OllamaError:
+            return False
+        return True
+
+    def ensure_running(self, client: "OllamaClient") -> bool:
+        """Ensure the server is up; return True when the bot started it."""
+        if self._available(client):
+            log.debug("Ollama уже запущена, бот её не останавливает")
+            return False
+        if not self.config.ollama_autostart:
+            log.info(
+                "Ollama не запущена, OLLAMA_AUTOSTART=false — ждём внешний запуск"
+            )
+            return False
+        if not self._is_local_url():
+            log.info(
+                "Ollama URL %s не локальный — автозапуск не выполняем",
+                self.config.ollama_url,
+            )
+            return False
+        self._start(client)
+        return True
+
+    def _is_local_url(self) -> bool:
+        host = urlsplit(self.config.ollama_url).hostname or ""
+        return host in {"localhost", "127.0.0.1", "::1"}
+
+    def _serve_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        parts = urlsplit(self.config.ollama_url)
+        if parts.hostname:
+            env["OLLAMA_HOST"] = f"{parts.hostname}:{parts.port or 11434}"
+        return env
+
+    def _start(self, client: "OllamaClient") -> None:
+        command = [self.config.ollama_executable, "serve"]
+        log.info("Ollama не запущена — запускаем: %s", " ".join(command))
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        try:
+            self._process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=self._serve_env(),
+                creationflags=creationflags,
+            )
+        except (OSError, ValueError) as exc:
+            raise OllamaError(
+                f"не удалось запустить Ollama ({self.config.ollama_executable}): {exc}. "
+                "Проверьте OLLAMA_EXECUTABLE в config.env."
+            ) from exc
+
+        timeout = max(0.0, self.config.ollama_wait_seconds)
+        interval = self.config.ollama_wait_interval
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._available(client):
+                log.info("Ollama запущена ботом (PID %s)", self._process.pid)
+                return
+            code = self._process.poll()
+            if code is not None:
+                self._process = None
+                # Another Ollama instance may have taken the port while ours
+                # was starting. In that case the server is not ours to stop.
+                if self._available(client):
+                    log.info("Ollama уже запущена другим процессом, не останавливаем её")
+                    return
+                raise OllamaError(
+                    f"Ollama завершилась сразу после запуска (код {code}). "
+                    "Проверьте, что OLLAMA_EXECUTABLE указывает на ollama.exe."
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.stop()
+                raise OllamaError(
+                    f"Ollama не ответила за {timeout:.0f} сек после запуска. "
+                    "Проверьте логи Ollama."
+                )
+            time.sleep(min(interval, remaining))
+
+    def stop(self) -> None:
+        """Stop the server if (and only if) this lifecycle started it."""
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        if process.poll() is not None:
+            log.debug("Ollama уже завершилась (PID %s)", process.pid)
+            return
+        if not self.config.ollama_stop_after_run:
+            log.info(
+                "Ollama оставлена запущенной (OLLAMA_STOP_AFTER_RUN=false, PID %s)",
+                process.pid,
+            )
+            return
+        log.info("Останавливаем Ollama, запущенную ботом (PID %s)", process.pid)
+        try:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                log.warning("Ollama не завершилась за 10 сек, убиваем принудительно")
+                process.kill()
+                process.wait(timeout=5)
+        except Exception as exc:
+            log.warning("Не удалось остановить Ollama (PID %s): %s", process.pid, exc)
 
 
 class OllamaClient:

@@ -67,6 +67,41 @@ def make_service(config, db, notifier=None) -> TenderBotService:
     return service
 
 
+class FakeLifecycle:
+    def __init__(self):
+        self.stopped = 0
+
+    def stop(self) -> None:
+        self.stopped += 1
+
+
+def test_run_once_stops_ollama_lifecycle_after_success(config):
+    service = TenderBotService.__new__(TenderBotService)
+    service.ollama_lifecycle = FakeLifecycle()
+    service._run_once = lambda **kwargs: RunStats(results=1)
+
+    stats = service.run_once()
+
+    assert stats.results == 1
+    assert service.ollama_lifecycle.stopped == 1
+
+
+def test_run_once_stops_ollama_lifecycle_after_error(config):
+    service = TenderBotService.__new__(TenderBotService)
+    service.ollama_lifecycle = FakeLifecycle()
+    service._alert_cycle_exception = lambda exc: None
+
+    def fail(**kwargs):
+        raise RuntimeError("boom")
+
+    service._run_once = fail
+
+    with pytest.raises(RuntimeError, match="boom"):
+        service.run_once()
+
+    assert service.ollama_lifecycle.stopped == 1
+
+
 def test_notify_result_sends_once_and_marks_notified(config, db):
     notifier = FakeNotifier()
     service = make_service(config, db, notifier)
