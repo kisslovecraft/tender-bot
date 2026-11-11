@@ -463,6 +463,8 @@ def _render_html(
       color: var(--text);
       cursor: pointer;
       font-size: 13px;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
     }}
     .toolbar button.active {{ background: var(--accent); color: #fff; border-color: var(--accent); }}
     .card {{
@@ -561,6 +563,8 @@ def _render_html(
       header {{ padding: 20px 14px; }}
       main {{ padding: 14px; }}
       .toolbar input {{ flex: 1 1 100%; min-width: 0; }}
+      .toolbar button {{ flex: 1 1 auto; min-width: 0; padding: 11px 8px; font-size: 13px; }}
+      .toolbar [data-topic-filter] {{ flex-basis: 46%; }}
       .card-head {{
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);
@@ -637,23 +641,24 @@ def _render_html(
   }}
 
   search.addEventListener('input', applyFilters);
-  document.querySelectorAll('[data-score-filter]').forEach((button) => {{
-    button.addEventListener('click', () => {{
-      scoreFilter = button.dataset.scoreFilter;
-      document.querySelectorAll('[data-score-filter]').forEach((item) => {{
-        item.classList.toggle('active', item === button);
-      }});
-      applyFilters();
-    }});
-  }});
-  document.querySelectorAll('[data-topic-filter]').forEach((button) => {{
-    button.addEventListener('click', () => {{
-      topicFilter = button.dataset.topicFilter;
+  document.addEventListener('click', (event) => {{
+    const topicBtn = event.target.closest && event.target.closest('[data-topic-filter]');
+    if (topicBtn) {{
+      topicFilter = topicBtn.dataset.topicFilter;
       document.querySelectorAll('[data-topic-filter]').forEach((item) => {{
-        item.classList.toggle('active', item === button);
+        item.classList.toggle('active', item === topicBtn);
       }});
       applyFilters();
-    }});
+      return;
+    }}
+    const scoreBtn = event.target.closest && event.target.closest('[data-score-filter]');
+    if (scoreBtn) {{
+      scoreFilter = scoreBtn.dataset.scoreFilter;
+      document.querySelectorAll('[data-score-filter]').forEach((item) => {{
+        item.classList.toggle('active', item === scoreBtn);
+      }});
+      applyFilters();
+    }}
   }});
   applyFilters();
 </script>
