@@ -100,11 +100,8 @@ def count_urgent(
 def build_digest_caption(stats: dict, results: list, urgent_count: int | None = None) -> str:
     """2-3 line caption for the digest document."""
     results_count = int(stats.get("results") or 0)
-    if results:
-        # Count only tenders that are actually in the digest and marked new.
-        new_count = sum(1 for result in results if getattr(result, "is_new", False))
-    else:
-        new_count = int(stats.get("new_count") or 0)
+    # Count only tenders that are actually in the digest and marked new.
+    new_count = sum(1 for result in results if getattr(result, "is_new", False))
     skipped = int(stats.get("skipped") or 0)
     telegram_sent = int(stats.get("telegram_sent") or 0)
     if urgent_count is None:

@@ -111,13 +111,28 @@ def test_build_digest_caption_summarizes_stats():
         "skipped": 14,
         "telegram_sent": 3,
     }
-    caption = build_digest_caption(stats, [], urgent_count=9)
+    results = [make_result(f"a{i}") for i in range(5)]
+    for result in results:
+        result.is_new = True
+    caption = build_digest_caption(stats, results, urgent_count=9)
     lines = caption.splitlines()
     assert len(lines) == 3
     assert "53" in lines[0]
     assert "новых: 5" in lines[0]
     assert "9" in lines[1]
     assert "14" in lines[2]
+
+
+def test_build_digest_caption_does_not_invent_new_tenders():
+    stats = {
+        "results": 0,
+        "new_count": 5,
+        "skipped": 14,
+        "telegram_sent": 0,
+    }
+    caption = build_digest_caption(stats, [], urgent_count=0)
+    assert "<b>0</b> подходящих" in caption
+    assert "новых: 0" in caption
 
 
 def test_trim_caption_limits_length():
