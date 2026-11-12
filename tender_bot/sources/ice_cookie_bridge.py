@@ -81,6 +81,7 @@ class CookieBridge:
         self._lock = threading.Lock()
         self._cookies: list[dict] | None = None
         self._received_at: str = ""
+        self._user_agent: str = ""
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._stopping = False
@@ -120,10 +121,15 @@ class CookieBridge:
             if self._cookies is None:
                 self._cookies = cookies
                 self._received_at = str(data.get("receivedAt", ""))
+                self._user_agent = str(data.get("userAgent", "") or "")
                 log.info(
                     "CookieBridge: получены куки icetrade (%d шт.)",
                     len(cookies),
                 )
+
+    def user_agent(self) -> str:
+        with self._lock:
+            return self._user_agent
 
     def set_need(self, value: int) -> None:
         with self._lock:

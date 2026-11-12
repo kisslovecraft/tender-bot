@@ -22,16 +22,49 @@ from tender_bot.sources.ice_cookie_bridge import (  # noqa: E402
     CookieBridge,
     DEFAULT_PORT,
     apply_cookies,
+    save_cookies,
+    cookies_file_path,
 )
 
-LISTING_URL = (
-    "https://icetrade.by/search/auctions"
-    "?search_text=&search=%D0%9D%D0%B0%D0%B9%D1%82%D0%B8"
-    "&zakup_type[1]=1&zakup_type[2]=1&auc_num=&okrb=&company_title="
-    "&establishment=0&created_from=&created_to=&request_end_from="
-    "&request_end_to=&r[1]=1&r[2]=2&r[7]=7&r[3]=3&r[4]=4&r[6]=6&r[5]=5"
-    "&sort=num:desc&onPage=20"
-)
+LISTING_URL = "https://icetrade.by/search/auctions"
+
+SEARCH_FIELDS = {
+    "search_text": "",
+    "search": "Найти",
+    "zakup_type[1]": "1",
+    "zakup_type[2]": "1",
+    "auc_num": "",
+    "okrb": "",
+    "company_title": "",
+    "establishment": "0",
+    "created_from": "",
+    "created_to": "",
+    "request_end_from": "",
+    "request_end_to": "",
+    "t[Trade]": "1",
+    "t[eTrade]": "1",
+    "t[Request]": "1",
+    "t[singleSource]": "1",
+    "t[Auction]": "1",
+    "t[Other]": "1",
+    "t[contractingTrades]": "1",
+    "t[negotiations]": "1",
+    "t[Limited]": "1",
+    "t[twoStageFirst]": "1",
+    "t[twoStageSecond]": "1",
+    "t[Marketing]": "1",
+    "t[MarketingForPrice]": "1",
+    "r[1]": "1",
+    "r[2]": "2",
+    "r[7]": "7",
+    "r[3]": "3",
+    "r[4]": "4",
+    "r[6]": "6",
+    "r[5]": "5",
+    "sort": "num:desc",
+    "onPage": "20",
+    "page": "1",
+}
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -56,13 +89,16 @@ def main() -> int:
               "установлено и Edge открыт (куки icetrade есть).")
         return 1
 
-    print(f"Получено кук: {len(cookies)}. Запрос страницы списка ...")
+    cookie_path = cookies_file_path(ROOT / "data")
+    save_cookies(cookies, cookie_path)
+
+    print(f"Получено кук: {len(cookies)}. POST поиска закупок ...")
     session = requests.Session()
     session.headers.update({"User-Agent": UA, "Accept-Language": "ru,en;q=0.9"})
     apply_cookies(session, cookies)
 
     try:
-        r = session.get(LISTING_URL, timeout=45, verify=False)
+        r = session.post(LISTING_URL, data=SEARCH_FIELDS, timeout=45, verify=False)
     except requests.RequestException as exc:
         print("Ошибка запроса:", exc)
         return 2
@@ -79,8 +115,11 @@ def main() -> int:
 
     auction = re.findall(r"/auction/view/\d+", r.text)
     print("аукционных ссылок:", len(auction))
+    print("уникальных номеров:", len(set(auction)))
+    for a in sorted(set(auction))[:10]:
+        print("   ", a)
     print("это страница-заглушка Verification:", "Verification" in r.text or "заблокирован" in r.text)
-    return 0 if (r.status_code == 200 and len(r.text) > 20000) else 3
+    return 0 if (r.status_code == 200 and len(auction) > 0) else 3
 
 
 if __name__ == "__main__":
