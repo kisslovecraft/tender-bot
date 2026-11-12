@@ -211,6 +211,58 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
     assert service._will_recheck(high, make_analysis(score=10)) is False
 
 
+def test_topic_morning_digest_sends_each_topic(config, db, tmp_path):
+    """Утренняя рассылка: каждая тема отправляется независимо.
+
+    Регрессия: раньше общий digest_morning_at «съедал» утреннюю отправку
+    для остальных тем (первая тема устанавливала ключ, остальные гасли).
+    """
+    import tender_bot.service as service_module
+    from datetime import datetime
+
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_send_report="changes",
+        telegram_topics_enabled=True,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+        report_dir=tmp_path / "reports",
+    )
+
+    def result(external_id, category, title):
+        return TenderResult(
+            tender=make_tender(external_id=external_id, title=title),
+            analysis=make_analysis(category=category),
+        )
+
+    rail = result("rail", "ЖД-работы", "Укладка рельсов")
+    constr = result("constr", "ремонт", "Текущий ремонт помещений")
+    equip = result("equip", "техника", "Аренда экскаватора")
+    stats = service_module.RunStats(collected=3, new_count=0, results=3, model="m")
+    stats.report_paths = build_reports(
+        [rail, constr, equip], service.config, stats.as_report_dict()
+    )
+
+    morning = datetime(2026, 11, 12, 8, 5, 0)
+    service._send_topic_digests(stats, [rail, constr, equip], now=morning)
+    assert len(notifier.documents) == 3  # все три темы, а не одна
+
+    for topic in ("railway", "construction", "equipment"):
+        assert db.get_state(f"digest_morning_at:{topic}") == morning.isoformat(
+            timespec="seconds"
+        )
+
+    # второй утренний прогон при тех же данных — ничего не шлём
+    service._send_topic_digests(stats, [rail, constr, equip], now=morning)
+    assert len(notifier.documents) == 3
+
+
 def test_load_suitable_results_includes_suitable_icetrade(config, db, tmp_path):
     """Фальшивая icetrade-карточка (Витебск/стройка) должна дойти до отчёта.
 

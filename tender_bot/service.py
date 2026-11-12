@@ -365,6 +365,8 @@ class TenderBotService:
         self,
         stats: RunStats,
         report_results: list[TenderResult],
+        *,
+        now: datetime | None = None,
     ) -> None:
         """Send the full report into each forum topic with a preset filter.
 
@@ -372,6 +374,9 @@ class TenderBotService:
         tenders) so nobody misses anything, but its file opens with the topic
         filter already applied. Send decisions ("changes"/"daily"/"always")
         are based on the full report content, so all topics stay in sync.
+        The morning rule is tracked per topic (``digest_morning_at:<topic>``),
+        otherwise the first topic that sends in the morning suppresses the
+        others for the rest of the day.
         """
         if stats.report_paths is None or not stats.report_paths.json.exists():
             log.warning("Топиковый дайджест не отправлен: нет данных отчёта")
@@ -384,7 +389,7 @@ class TenderBotService:
         for result in report_results:
             by_topic[assign_topic(result)].append(result)
 
-        now = datetime.now()
+        now = now or datetime.now()
         for topic in TOPIC_ORDER:
             results = by_topic[topic]
             if not results:
@@ -406,7 +411,7 @@ class TenderBotService:
             send, reason = should_send_digest(
                 mode=self.config.telegram_send_report,
                 last_sent_at=self.db.get_state("digest_sent_at"),
-                last_morning_at=self.db.get_state("digest_morning_at"),
+                last_morning_at=self.db.get_state(f"digest_morning_at:{topic}"),
                 last_hash=self.db.get_state(f"digest_hash:{topic}"),
                 current_hash=current_hash,
                 now=now,
@@ -425,7 +430,7 @@ class TenderBotService:
             self.db.set_state("digest_sent_at", now.isoformat(timespec="seconds"))
             if self.config.telegram_send_report == "changes" and now.hour >= MORNING_HOUR:
                 self.db.set_state(
-                    "digest_morning_at", now.isoformat(timespec="seconds")
+                    f"digest_morning_at:{topic}", now.isoformat(timespec="seconds")
                 )
             log.info(
                 "Telegram: отправлен HTML-дайджест %s (%d %s, thread_id=%s, причина: %s)",
