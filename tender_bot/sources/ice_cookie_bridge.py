@@ -31,17 +31,42 @@ def _read_body(handler: BaseHTTPRequestHandler) -> bytes:
 class _Handler(BaseHTTPRequestHandler):
     bridge: "CookieBridge" = None  # type: ignore[assignment]
 
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if path == "/need":
+            body = json.dumps({"need": self.bridge.need}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ping")
+
     def do_POST(self):  # noqa: N802
         payload = _read_body(self)
-        self.bridge.accept(payload)
+        try:
+            data = json.loads(payload.decode("utf-8", errors="replace")) if payload else {}
+        except ValueError:
+            data = {}
+        path = self.path.split("?")[0]
+        if path == "/cookies":
+            self.bridge.accept(payload)
+        elif path == "/need":
+            self.bridge.set_need(int(data.get("need", 0)))
+        elif path == "/pages":
+            self.bridge.accept_page(data)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")
 
-    def do_GET(self):  # noqa: N802
+    def do_DELETE(self):  # noqa: N802
+        if self.path.split("?")[0] == "/need":
+            self.bridge.set_need(0)
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"ping")
+        self.wfile.write(b"ok")
 
     def log_message(self, *args):  # noqa: N802
         return
@@ -59,6 +84,8 @@ class CookieBridge:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._stopping = False
+        self.need: int = 0
+        self.pages: dict[int, str] = {}
 
     # -- server lifecycle ---------------------------------------------------
     def start(self) -> None:
@@ -98,10 +125,40 @@ class CookieBridge:
                     len(cookies),
                 )
 
+    def set_need(self, value: int) -> None:
+        with self._lock:
+            self.need = 1 if value else 0
+            if self.need:
+                self.pages = {}
+        log.debug("CookieBridge: need=%d", self.need)
+
+    def accept_page(self, data: dict) -> None:
+        page = int(data.get("page", 0))
+        html = data.get("html")
+        if not html or page <= 0:
+            return
+        with self._lock:
+            self.pages[page] = html
+            self.need = 0
+        log.info("CookieBridge: получена страница icetrade №%d (%d б)", page, len(html))
+
     # -- accessors ----------------------------------------------------------
     def cookies(self) -> list[dict] | None:
         with self._lock:
             return self._cookies
+
+    def wait_pages(self, timeout: float) -> dict[int, str]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            with self._lock:
+                pages = dict(self.pages)
+            if pages:
+                return pages
+            if self._stopping:
+                return {}
+            time.sleep(1.0)
+        with self._lock:
+            return dict(self.pages)
 
     def wait_for_cookies(self, timeout: float) -> list[dict] | None:
         deadline = time.monotonic() + max(0.0, timeout)
