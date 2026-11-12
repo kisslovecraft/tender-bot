@@ -412,3 +412,35 @@ def _urlquote(value: str) -> str:
     from urllib.parse import quote
 
     return quote(value, safe="")
+
+
+# --- BUTB spare mapping ---------------------------------------------------
+# The BUTB ETP (zakupki.butb.by) hosts the same auction registry as icetrade:
+# every BUTB lot carries a column "Номер на сайте icetrade.by" formatted as
+# ``2026-1407NNN`` (and mirrors the goszakupki invite when it is one). We do not
+# scrape BUTB itself — scraping adds nothing under our criteria (the own-funds
+# tenders we care about already come from icetrade, and BUTB's unique procedures
+# are out of scope + JSF/verbose). This spare mapper lets a future consumer turn
+# a BUTB lot's icetrade number into the same external_id we store, so anything
+# sourced later deduplicates against icetrade instead of creating a third copy.
+
+_RE_ICETRADE_NUMBER = re.compile(r"(20\d\d[\s-]?)(\d{4,7})(?=$|[^0-9])")
+
+
+def butb_to_external_id(number: str | None) -> str | None:
+    """Return the dedup external_id for a BUTB lot, or None if not icetrade.
+
+    A BUTB lot number ``MR20261111400731 / 2026-1407149`` maps to icetrade
+    external_id ``ice1407149``. Numbers without an icetrade reference return
+    ``None`` (not one of ours).
+    """
+    if not number:
+        return None
+    m = _RE_ICETRADE_NUMBER.search(number)
+    if not m:
+        return None
+    card_id = int(m.group(2))
+    # The registry-year token guards against a bare random number run.
+    if card_id < 1000:
+        return None
+    return f"ice{card_id}"

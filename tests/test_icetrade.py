@@ -6,7 +6,11 @@ from datetime import date, timedelta
 
 import pytest
 
-from tender_bot.sources.icetrade import IceTradeError, IceTradeSource
+from tender_bot.sources.icetrade import (
+    IceTradeError,
+    IceTradeSource,
+    butb_to_external_id,
+)
 
 LISTING = """<table id="auctions-list">
 <tr><th>Краткое описание предмета закупки</th><th>Наименование заказчика</th><th>Страна</th><th>Номер</th><th>Стоимость</th><th>Предложения до</th></tr>
@@ -40,6 +44,15 @@ CARD_NO_GZ = """<html><body>
 <div>Дата окончания приема предложений</div><div>18.11.2026</div>
 <div>Место поставки товара, выполнения работ, оказания услуг</div><div>Республика Беларусь, Витебская область, Докшицкий район</div>
 </body></html>"""
+
+
+def test_butb_spare_mapping():
+    # BUTB lot numbers map to the icetrade external_id we store (dedup spare).
+    assert butb_to_external_id("MR20261111400731 / 2026-1407149") == "ice1407149"
+    assert butb_to_external_id("EZ20261109400112 / -") is None
+    assert butb_to_external_id("706112 / 4888250 / -") is None
+    assert butb_to_external_id("") is None
+    assert butb_to_external_id(None) is None
 
 
 def test_parse_listing():
