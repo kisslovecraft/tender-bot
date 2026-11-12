@@ -131,10 +131,10 @@ def funnel_lines(stats: RunStats) -> list[str]:
     return _report_funnel_lines(stats.as_report_dict())
 
 
-def _deadline_sort_key(result: TenderResult):
-    """Urgent first: nearest deadline, then higher score."""
+def _score_sort_key(result: TenderResult):
+    """Order by evaluation score (highest first); closest deadline breaks ties."""
     parsed = parse_date(result.tender.deadline)
-    return (parsed is None, parsed or date.max, -result.analysis.score)
+    return (-result.analysis.score, parsed is None, parsed or date.max)
 
 
 class TenderBotService:
@@ -244,7 +244,7 @@ class TenderBotService:
             if not region_allowed(result):
                 continue
             results.append(result)
-        results.sort(key=_deadline_sort_key)
+        results.sort(key=_score_sort_key)
         return results
 
     def _notify_result(
@@ -740,9 +740,9 @@ class TenderBotService:
             and result.analysis.score >= self.config.ai_min_score
             and not is_expired(result.tender.deadline)
         ]
-        # Срочные сверху: ближайший срок подачи первым, негарантированные —
-        # в конец. При равных сроках выше оценка.
-        final_results.sort(key=_deadline_sort_key)
+        # По убыванию оценки (главная градация); при равном балле быстрее тот,
+# у кого ближе срок подачи.
+        final_results.sort(key=_score_sort_key)
         # The digest and latest.html contain ALL currently suitable tenders.
         # REPORT_TOP_N is kept for backward compatibility but no longer caps
         # the report: the client must see the full list.
