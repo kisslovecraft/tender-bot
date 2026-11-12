@@ -40,7 +40,7 @@ from .topics import (
     topic_label,
 )
 from .sources.goszakupki import GoszakupkiSource
-from .sources.icetrade import IceTradeSource
+from .sources.icetrade import IceTradeError, IceTradeSource
 from .sources.icetrade import SOURCE_NAME as ICE_SOURCE_NAME
 from .telegram import TelegramError, TelegramNotifier
 from .textutils import is_expired, now_iso, parse_date, plural_ru
@@ -151,7 +151,9 @@ class TenderBotService:
             delay=config.request_delay,
         )
         self.source = GoszakupkiSource(self.http, config)
-        self.ice = IceTradeSource(config) if config.icetrade_enabled else None
+        self.ice = (
+            IceTradeSource(config, db=self.db) if config.icetrade_enabled else None
+        )
         self.ollama = OllamaClient(config)
         self.ollama_lifecycle = OllamaLifecycle(config)
         self.notifier = (
@@ -523,8 +525,30 @@ class TenderBotService:
                 ice_tenders = self.ice.collect(
                     date_from, today, max_pages=self.config.icetrade_max_pages
                 )
+                self.health.resolve("icetrade")
+                if self.ice.capped:
+                    self.health.alert_once(
+                        "icetrade_cap",
+                        "⚙️ <b>icetrade</b>: достигнут потолок страниц сбора "
+                        f"({self.config.icetrade_max_pages}). Данные неполные — "
+                        "проверьте источник.",
+                    )
+                else:
+                    self.health.resolve("icetrade_cap")
+            except IceTradeError as exc:
+                self.health.alert_once(
+                    "icetrade",
+                    "❌ <b>icetrade недоступна</b>\n"
+                    f"<code>{html.escape(str(exc)[:500])}</code>",
+                )
+                ice_tenders = []
             except Exception as exc:
-                log.warning("icetrade: пропущен в этом цикле из-за ошибки: %s", exc)
+                log.warning("icetrade: ошибка сбора: %s", exc)
+                self.health.alert_once(
+                    "icetrade_error",
+                    "❌ <b>icetrade: ошибка сбора</b>\n"
+                    f"<code>{html.escape(str(exc)[:500])}</code>",
+                )
                 ice_tenders = []
         else:
             ice_tenders = []

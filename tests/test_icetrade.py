@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import re
+import types
+from datetime import date, timedelta
+
 from tender_bot.sources.icetrade import IceTradeSource
 
 LISTING = """<table id="auctions-list">
 <tr><th>Краткое описание предмета закупки</th><th>Наименование заказчика</th><th>Страна</th><th>Номер</th><th>Стоимость</th><th>Предложения до</th></tr>
 <tr class="rw-1407157" rel="1407157"><td class="lst"><a href="https://icetrade.by/tenders/all/view/1407157">Выбор субподрядчика</a></td><td>РУП &quot;ПО Белоруснефть&quot;</td><td>BLR</td><td>2026-1407157</td><td>211 584.84 BYN</td><td>18.11.2026</td></tr>
+<tr class="rw-1407156 nxt" rel="1407156"><td class="lst"><a href="https://icetrade.by/tenders/all/view/1407156">Выбор субподрядчика (чёт)</a></td><td>РУП &quot;ПО&quot;</td><td>BLR</td><td>2026-1407156</td><td>211 584.84 BYN</td><td>18.11.2026</td></tr>
 <tr class="rw-1407151" rel="1407151"><td class="lst"><a href="https://icetrade.by/tenders/all/view/1407151">Выполнение работ</a></td><td>Организация</td><td>BLR</td><td>2026-1407151</td><td>5 665 576.79 BYN</td><td>18.11.2026</td></tr>
 </table>
 <div>Всего: 3319</div>"""
@@ -38,15 +43,27 @@ CARD_NO_GZ = """<html><body>
 def test_parse_listing():
     src = IceTradeSource.__new__(IceTradeSource)
     rows = src.parse_listing(LISTING)
-    assert len(rows) == 2
+    assert len(rows) == 3  # чётные строки (класс ' nxt') тоже входят
     first = rows[0]
-    assert first["card_id"] == "1407157"
+    assert first["card_id"] == 1407157
     assert first["title"] == "Выбор субподрядчика"
     assert first["customer"] == 'РУП "ПО Белоруснефть"'
     assert first["number"] == "2026-1407157"
     assert first["price_raw"] == "211 584.84 BYN"
     assert first["deadline"] == "18.11.2026"
     assert "/tenders/all/view/1407157" in first["url"]
+    assert rows[1]["card_id"] == 1407156
+    assert rows[1]["title"] == "Выбор субподрядчика (чёт)"
+
+
+def test_parse_listing_rows_equal_unique_card_links():
+    import re as _re
+
+    src = IceTradeSource.__new__(IceTradeSource)
+    rows = src.parse_listing(LISTING)
+    links = set(_re.findall(r"/tenders/all/view/(\d+)", LISTING))
+    assert len(rows) == len(links)
+    assert {str(r["card_id"]) for r in rows} == links
 
 
 def test_parse_card_maps_to_goszakupki():
@@ -62,7 +79,7 @@ def test_parse_card_maps_to_goszakupki():
     tender, gz = src.parse_card(CARD_WITH_GZ, listing)
     assert gz == "3833599"
     assert tender.source == "goszakupki"
-    assert tender.external_id == "auc3833599"
+    assert tender.external_id == "auc0003833599"
     assert tender.url == "https://goszakupki.by/etrade/view/3833599"
     assert tender.customer == 'ГУСП "Березовская ПМК-3"'
     assert tender.procedure == "Конкурс"
@@ -84,3 +101,102 @@ def test_parse_card_without_gz_link_uses_ice_source():
     assert tender.external_id == "ice1407157"
     assert tender.procedure == "Запрос ценовых предложений"
     assert tender.region == "Витебская область"
+
+
+# --- watermark pagination + card cache -------------------------------------
+class FakeIceDb:
+    def __init__(self):
+        self.cards: set[str] = set()
+
+    def seed_icetrade_cards_from_tenders(self):
+        pass
+
+    def get_icetrade_cards(self):
+        return set(self.cards)
+
+    def icetrade_watermark(self):
+        return max((int(c) for c in self.cards if c.isdigit()), default=0)
+
+    def add_icetrade_card(self, card_id, source, external_id):
+        self.cards.add(str(card_id))
+
+
+def _listing(ids):
+    rows = "".join(
+        f'<tr class="rw-{i}{" nxt" if i % 2 == 0 else ""}" rel="{i}">'
+        f'<td class="lst"><a href="https://icetrade.by/tenders/all/view/{i}">Заголовок {i}</a></td>'
+        f"<td>Заказчик</td><td>BLR</td><td>2026-{i}</td><td>10 BYN</td><td>18.11.2026</td></tr>"
+        for i in ids
+    )
+    return (
+        f'<html><table id="auctions-list"><tr>'
+        f"<th>Краткое описание</th><th>З</th><th>С</th><th>Н</th><th>Стоимость</th><th>Предложения до</th></tr>"
+        f"{rows}</table><div>Всего: {len(ids)}</div></html>"
+    )
+
+
+def _card(cid):
+    return (
+        "<html><body>"
+        f"<div>Процедура закупки № 2026-{cid}</div><div>Конкурс</div>"
+        f"<div>Название процедуры закупки</div><div>Заголовок {cid}</div>"
+        "<div>Сведения о закупающей организации, организаторе</div>"
+        "<div>Наименование, место нахождения, УНП</div><div>закупающей организации</div>"
+        "<div>Организация</div>"
+        f"<div>Дата окончания приема предложений</div><div>18.11.2026</div>"
+        "<div>Место поставки товара, выполнения работ, оказания услуг</div>"
+        "<div>г. Витебск, ул. 1</div></body></html>"
+    )
+
+
+def _make_source(fake_db, pages, fetched=None, cap=15):
+    src = IceTradeSource.__new__(IceTradeSource)
+    src._db = fake_db
+    src._min_delay = 0.0
+    src.config = types.SimpleNamespace(
+        request_timeout=30, request_delay=0.0, icetrade_max_pages=cap
+    )
+
+    def fake_get(url):
+        m = re.search(r"[?&]p=(\d+)", url)
+        p = int(m.group(1)) if m else 1
+        if fetched is not None:
+            fetched.append(p)
+        return _listing(pages.get(p, []))
+
+    src._get = fake_get
+    src._get_card = lambda cid: _card(cid)
+    src.capped = False
+    src.last_collection = None
+    return src
+
+
+def test_collect_stops_by_watermark_and_caches_cards():
+    pages = {1: [300, 200, 100], 2: [90, 80], 3: []}
+    fetched: list[int] = []
+    fake_db = FakeIceDb()
+    src = _make_source(fake_db, pages, fetched)
+    today = date(2026, 11, 12)
+
+    res = src.collect(today - timedelta(days=2), today)
+    got = sorted(r.external_id for r in res)
+    assert got == ["ice100", "ice200", "ice300", "ice80", "ice90"]
+    assert fetched == [1, 2, 3]  # третья страница пустая — штатная остановка
+    assert fake_db.cards == {"100", "200", "300", "80", "90"}
+
+    # второй запуск: там же водяной знак (макс. 300) — новая страница 1 сразу стоп
+    fetched2: list[int] = []
+    src2 = _make_source(fake_db, pages, fetched2)
+    res2 = src2.collect(today - timedelta(days=2), today)
+    assert res2 == []
+    assert fetched2 == [1]
+
+
+def test_collect_caps_pages_and_marks_capped():
+    pages = {1: [501, 500], 2: [401, 400], 3: [301, 300]}
+    fake_db = FakeIceDb()
+    src = _make_source(fake_db, pages, cap=2)
+    today = date(2026, 11, 12)
+    src.collect(today - timedelta(days=2), today)
+    assert src.capped is True
+    assert src.last_collection.capped is True

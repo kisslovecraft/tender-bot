@@ -151,7 +151,7 @@ class Config:
             ai_max_candidates=_int(os.getenv("AI_MAX_CANDIDATES"), 0),
             prefilter_enabled=_bool(os.getenv("PREFILTER_ENABLED"), True),
             icetrade_enabled=_bool(os.getenv("ICE_TRADE_ENABLED"), False),
-            icetrade_max_pages=_int(os.getenv("ICE_TRADE_MAX_PAGES"), 5),
+            icetrade_max_pages=_int(os.getenv("ICE_TRADE_MAX_PAGES"), 15),
             fetch_details=_bool(os.getenv("FETCH_DETAILS"), True),
             detail_min_score=_int(os.getenv("DETAIL_MIN_SCORE"), 6),
             report_dir=report_dir,

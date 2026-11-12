@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,6 +61,14 @@ CREATE TABLE IF NOT EXISTS bot_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
+);
+"""
+
+CREATE_ICETRADE_CARDS = """
+CREATE TABLE IF NOT EXISTS icetrade_cards (
+    card_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT '',
+    external_id TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -133,6 +142,7 @@ class Database:
     def init(self) -> None:
         self.conn.executescript(CREATE_TABLE)
         self.conn.executescript(CREATE_STATE_TABLE)
+        self.conn.executescript(CREATE_ICETRADE_CARDS)
         self._ensure_columns()
         self.conn.executescript(INDEXES)
         self.conn.commit()
@@ -545,6 +555,56 @@ class Database:
                 "SELECT key, value FROM bot_state ORDER BY key"
             ).fetchall()
         return {row["key"]: row["value"] for row in rows}
+
+    # -- icetrade card cache -------------------------------------------------
+    def get_icetrade_cards(self) -> set[str]:
+        return {
+            str(row["card_id"])
+            for row in self.conn.execute("SELECT card_id FROM icetrade_cards")
+        }
+
+    def add_icetrade_card(
+        self, card_id: str, source: str, external_id: str
+    ) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO icetrade_cards(card_id, source, external_id) "
+            "VALUES (?, ?, ?)",
+            (card_id, source, external_id),
+        )
+        self.conn.commit()
+
+    def icetrade_watermark(self) -> int:
+        row = self.conn.execute(
+            "SELECT MAX(CAST(card_id AS INTEGER)) AS m FROM icetrade_cards "
+            "WHERE card_id GLOB '[0-9]*'"
+        ).fetchone()
+        return int(row["m"] or 0)
+
+    def seed_icetrade_cards_from_tenders(self) -> None:
+        """One-off: import already-stored icetrade tenders into the card cache
+        so the watermark/cache becomes valid without a fresh full crawl."""
+        rows = self.conn.execute(
+            "SELECT external_id FROM tenders WHERE source = 'icetrade'"
+        ).fetchall()
+        inserted = 0
+        for row in rows:
+            m = re.match(r"ice(\d+)", row["external_id"])
+            if not m:
+                continue
+            cur = self.conn.execute(
+                "SELECT 1 FROM icetrade_cards WHERE card_id = ?", (m.group(1),)
+            ).fetchone()
+            if cur:
+                continue
+            self.conn.execute(
+                "INSERT OR IGNORE INTO icetrade_cards(card_id, source, external_id) "
+                "VALUES (?, 'icetrade', ?)",
+                (m.group(1), row["external_id"]),
+            )
+            inserted += 1
+        if inserted:
+            log.info("icetrade: в кэш карточек добавлено %d записей", inserted)
+        self.conn.commit()
 
     def cleanup(self, retention_days: int = 30) -> int:
         cutoff = (datetime.now() - timedelta(days=max(1, retention_days))).isoformat(timespec="seconds")
