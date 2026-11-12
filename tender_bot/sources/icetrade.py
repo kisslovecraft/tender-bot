@@ -119,6 +119,7 @@ class IceTradeSource:
         self.capped = False
         self._min_delay = max(0.0, min(getattr(config, "request_delay", 1.0), 5.0))
         if db is not None:
+            db.init()  # гарантирует наличие таблиц (изначальная инициализация может идти позже)
             db.seed_icetrade_cards_from_tenders()
 
     # -- transport --------------------------------------------------------
