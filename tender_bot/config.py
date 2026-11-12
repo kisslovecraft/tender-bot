@@ -91,6 +91,7 @@ class Config:
     telegram_min_score: int
     telegram_top_n: int
     telegram_send_report: str
+    telegram_alert_thread_id: int
     telegram_topics_enabled: bool
     telegram_thread_railway: int
     telegram_thread_construction: int
@@ -163,6 +164,7 @@ class Config:
             telegram_min_score=_int(os.getenv("TELEGRAM_MIN_SCORE"), 7),
             telegram_top_n=_int(os.getenv("TELEGRAM_TOP_N"), 20),
             telegram_send_report=os.getenv("TELEGRAM_SEND_REPORT", "changes").strip().lower(),
+            telegram_alert_thread_id=_int(os.getenv("TELEGRAM_ALERT_THREAD_ID"), 0),
             telegram_topics_enabled=_bool(os.getenv("TELEGRAM_TOPICS_ENABLED"), False),
             telegram_thread_railway=_int(os.getenv("TELEGRAM_THREAD_RAILWAY"), 0),
             telegram_thread_construction=_int(os.getenv("TELEGRAM_THREAD_CONSTRUCTION"), 0),

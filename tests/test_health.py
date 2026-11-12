@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -14,12 +15,14 @@ from tender_bot.service import TenderBotService
 class FakeNotifier:
     def __init__(self, fail: bool = False):
         self.messages: list[str] = []
+        self.threads: list[int | None] = []
         self.fail = fail
 
-    def send_message(self, text: str) -> None:
+    def send_message(self, text: str, message_thread_id: int | None = None) -> None:
         if self.fail:
             raise RuntimeError("telegram is down")
         self.messages.append(text)
+        self.threads.append(message_thread_id)
 
 
 class FailingOllama:
@@ -42,6 +45,16 @@ def make_health(config, db, notifier=None, now=None):
         notifier,
         now_fn=(lambda: now) if now is not None else None,
     )
+
+
+def test_alert_goes_to_configured_topic_thread(config, db):
+    notifier = FakeNotifier()
+    health = HealthMonitor(
+        db, replace(config, telegram_alert_thread_id=4), notifier
+    )
+    assert health.alert_once("cap", "потолок") is True
+    assert notifier.threads == [4]
+    assert notifier.messages == ["потолок"]
 
 
 def test_alert_once_is_sent_once_until_resolved(config, db):

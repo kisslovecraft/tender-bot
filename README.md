@@ -179,6 +179,7 @@ python run.py --test-telegram
 | `TELEGRAM_THREAD_RAILWAY` | `0` | `message_thread_id` темы «🚂 Железка». |
 | `TELEGRAM_THREAD_CONSTRUCTION` | `0` | `message_thread_id` темы «🏗 Стройка и материалы». |
 | `TELEGRAM_THREAD_EQUIPMENT` | `0` | `message_thread_id` темы «🚜 Аренда техники». |
+| `TELEGRAM_ALERT_THREAD_ID` | `0` | Куда слать служебные алерты (heartbeat, ошибки). `0` — общая тема группы (если она закрыта — алерты не дойдут, ставить открытую тему). |
 
 ### Здоровье цикла и алерты
 

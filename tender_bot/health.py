@@ -87,7 +87,11 @@ class HealthMonitor:
             log.info("Telegram отключен, алерт не отправлен: %s", text[:200])
             return False
         try:
-            self.notifier.send_message(text)
+            thread = getattr(self.config, "telegram_alert_thread_id", 0) or 0
+            if thread > 0:
+                self.notifier.send_message(text, message_thread_id=thread)
+            else:
+                self.notifier.send_message(text)
             return True
         except Exception as exc:
             log.error("Не удалось отправить алерт в Telegram: %s", exc)

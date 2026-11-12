@@ -56,6 +56,7 @@ def build_config(tmp_path: Path, **overrides) -> Config:
         telegram_min_score=7,
         telegram_top_n=20,
         telegram_send_report="changes",
+        telegram_alert_thread_id=0,
         telegram_topics_enabled=False,
         telegram_thread_railway=0,
         telegram_thread_construction=0,
