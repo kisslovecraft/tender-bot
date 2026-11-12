@@ -95,9 +95,17 @@ def _run_test_telegram(config: Config) -> int:
         me = notifier.get_me()
         username = me.get("username") or me.get("first_name") or "bot"
         print(f"Подключение к Telegram: OK (@{username})")
-        notifier.send_message(
-            "✅ Тест: бот <b>tender_bot</b> подключен и готов отправлять тендеры."
-        )
+        thread = config.telegram_alert_thread_id or 0
+        if thread > 0:
+            print(f"Тестовое сообщение уйдёт в тему ALERT (thread_id={thread}).")
+            notifier.send_message(
+                "✅ Тест: бот <b>tender_bot</b> подключен и готов отправлять тендеры.",
+                message_thread_id=thread,
+            )
+        else:
+            notifier.send_message(
+                "✅ Тест: бот <b>tender_bot</b> подключен и готов отправлять тендеры."
+            )
         print("Тестовое сообщение отправлено.")
         return 0
     except TelegramError as exc:
