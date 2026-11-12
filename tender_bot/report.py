@@ -16,7 +16,7 @@ from .config import Config
 from .digest import URGENT_DAYS
 from .documents import normalize_documents
 from .models import TenderResult
-from .textutils import clean_text, format_deadline, parse_date, truncate
+from .textutils import format_deadline, parse_date
 from .topics import (
     REGION_LABELS,
     REGION_OTHER,

@@ -66,7 +66,6 @@ class HttpClient:
         self.delay = max(0.0, delay)
         self.user_agent = user_agent
         self._truststore_ok = _inject_truststore()
-        self._verify = True
         self._session: requests.Session | None = None
         self._last_request = 0.0
         self._bootstrapped = False
@@ -110,7 +109,6 @@ class HttpClient:
             url,
             params=params,
             timeout=self.timeout,
-            verify=self._verify,
             allow_redirects=allow_redirects,
         )
 
@@ -164,20 +162,12 @@ class HttpClient:
                 return response
             except SSLError as exc:
                 last_error = exc
-                if self._verify:
-                    log.warning(
-                        "Ошибка TLS (%s). Повторяю без проверки сертификата только для этого сайта.",
-                        exc,
-                    )
-                    self._verify = False
-                    try:
-                        import urllib3
-
-                        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                    except Exception:
-                        pass
-                    continue
-                log.warning("TLS-ошибка, попытка %d/%d: %s", attempt, self.retries, exc)
+                log.error(
+                    "TLS-ошибка для %s: %s (проверка сертификатов включена; "
+                    "проверьте доверенные корни/truststore)",
+                    url,
+                    exc,
+                )
                 time.sleep(min(30, 2**attempt))
             except (RequestsConnectionError, Timeout) as exc:
                 last_error = exc

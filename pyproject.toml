@@ -1,0 +1,20 @@
+[project]
+name = "tender-bot"
+version = "1.0.0"
+description = "Тендерный бот goszakupki.by / icetrade.by с локальным анализом Ollama"
+requires-python = ">=3.11"
+dependencies = [
+    "requests>=2.32",
+    "beautifulsoup4>=4.12",
+    "python-dotenv>=1.0",
+    "truststore>=0.10",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["tender_bot", "tests", "tools", "scripts"]
+
+[tool.ruff.lint]
+# F = Pyflakes: реальные ошибки (неиспользуемые импорты, неопределённые имена).
+select = ["F"]

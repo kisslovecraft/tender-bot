@@ -317,7 +317,7 @@ class IceTradeSource:
                 try:
                     card_html = self._get_card(cid)
                     tender, _gz = self.parse_card(card_html, row)
-                except IceTradeError as exc:
+                except IceTradeError:
                     raise
                 except Exception as exc:
                     log.warning("icetrade: ошибка карточки %s: %s", cid, exc)
