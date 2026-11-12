@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "ICETRADE Cookie Courier (локально)",
+  "version": "1.0.0",
+  "description": "Передаёт куки icetrade.by только на 127.0.0.1:9339 для тендер-бота. Ничего больше не читает и не отправляет.",
+  "permissions": ["cookies", "alarms"],
+  "host_permissions": [
+    "https://icetrade.by/*",
+    "http://127.0.0.1:9339/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
