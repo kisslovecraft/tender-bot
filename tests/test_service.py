@@ -211,6 +211,66 @@ def test_will_recheck_defers_high_score_when_details_will_be_loaded(config, db):
     assert service._will_recheck(high, make_analysis(score=10)) is False
 
 
+def test_load_suitable_results_includes_suitable_icetrade(config, db, tmp_path):
+    """Фальшивая icetrade-карточка (Витебск/стройка) должна дойти до отчёта.
+
+    Живые icetrade-тендеры из текущего окна не набирают порог, поэтому
+    pipeline «icetrade -> предфильтр -> регион -> отбор -> отчёт» фиксируем
+    тестом на заведомо подходящей карточке.
+    """
+    from tender_bot.textutils import now_iso
+
+    service = make_service(config, db, FakeNotifier())
+    service.config = replace(config, icetrade_enabled=True)
+
+    # подходящая: Витебск, стройка, высокая оценка — должна пройти
+    fake = db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice999001",
+            title="Текущий ремонт кровли в г. Витебске",
+            delivery_place="г. Витебск, ул. Гоголя, 2",
+            deadline="31.12.2027",
+        )
+    )
+    db.save_analysis(
+        fake, make_analysis(score=7, category="ремонт кровли", analyzed_at=now_iso())
+    )
+
+    # не подходящая по региону: icetrade из Орши — не должна попасть
+    far = db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice999002",
+            title="Ремонт в Орше",
+            delivery_place="г. Орша, ул. Ленина, 1",
+            deadline="31.12.2027",
+        )
+    )
+    db.save_analysis(
+        far, make_analysis(score=9, category="ремонт", analyzed_at=now_iso())
+    )
+
+    results = service._load_suitable_results(new_ids=set(), min_score=6)
+    pairs = [(r.tender.source, r.tender.external_id) for r in results]
+    assert ("icetrade", "ice999001") in pairs
+    assert ("icetrade", "ice999002") not in pairs  # Орша вне Витебска/района
+
+    # подходящая icetrade-карточка добирается и до HTML-отчёта
+    from dataclasses import replace as _replace
+
+    cfg = _replace(config, report_dir=tmp_path / "ice-reports")
+    from tender_bot.report import build_reports
+
+    paths = build_reports(
+        results,
+        cfg,
+        {"date_to": "12.11.2026", "date_from": "10.11.2026", "model": "m"},
+    )
+    html = paths.html.read_text(encoding="utf-8")
+    assert "Текущий ремонт кровли в г. Витебске" in html
+
+
 def test_load_suitable_results_drops_outside_region(config, db):
     from tender_bot.textutils import now_iso
 

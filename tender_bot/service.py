@@ -232,7 +232,7 @@ class TenderBotService:
         """
         results: list[TenderResult] = []
         sources = [SOURCE_NAME]
-        if getattr(self, "ice", None) is not None:
+        if self.config.icetrade_enabled:
             sources.append(ICE_SOURCE_NAME)
         for source in sources:
             for tender in self.db.suitable_tenders(min_score, source=source):
