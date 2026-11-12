@@ -43,6 +43,8 @@ def build_config(tmp_path: Path, **overrides) -> Config:
         ai_detail_recheck=False,
         ai_max_candidates=0,
         prefilter_enabled=True,
+        icetrade_enabled=False,
+        icetrade_max_pages=5,
         fetch_details=True,
         detail_min_score=6,
         report_dir=root / "reports",

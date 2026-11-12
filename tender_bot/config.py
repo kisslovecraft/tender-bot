@@ -75,6 +75,8 @@ class Config:
     ai_detail_recheck: bool
     ai_max_candidates: int
     prefilter_enabled: bool
+    icetrade_enabled: bool
+    icetrade_max_pages: int
 
     fetch_details: bool
     detail_min_score: int
@@ -148,6 +150,8 @@ class Config:
             ai_detail_recheck=_bool(os.getenv("AI_DETAIL_RECHECK"), False),
             ai_max_candidates=_int(os.getenv("AI_MAX_CANDIDATES"), 0),
             prefilter_enabled=_bool(os.getenv("PREFILTER_ENABLED"), True),
+            icetrade_enabled=_bool(os.getenv("ICE_TRADE_ENABLED"), False),
+            icetrade_max_pages=_int(os.getenv("ICE_TRADE_MAX_PAGES"), 5),
             fetch_details=_bool(os.getenv("FETCH_DETAILS"), True),
             detail_min_score=_int(os.getenv("DETAIL_MIN_SCORE"), 6),
             report_dir=report_dir,

@@ -40,6 +40,8 @@ from .topics import (
     topic_label,
 )
 from .sources.goszakupki import GoszakupkiSource
+from .sources.icetrade import IceTradeSource
+from .sources.icetrade import SOURCE_NAME as ICE_SOURCE_NAME
 from .telegram import TelegramError, TelegramNotifier
 from .textutils import is_expired, now_iso, parse_date, plural_ru
 
@@ -149,6 +151,7 @@ class TenderBotService:
             delay=config.request_delay,
         )
         self.source = GoszakupkiSource(self.http, config)
+        self.ice = IceTradeSource(config) if config.icetrade_enabled else None
         self.ollama = OllamaClient(config)
         self.ollama_lifecycle = OllamaLifecycle(config)
         self.notifier = (
@@ -228,22 +231,26 @@ class TenderBotService:
         listing. Such tenders must stay in the report and digest.
         """
         results: list[TenderResult] = []
-        for tender in self.db.suitable_tenders(min_score, source=SOURCE_NAME):
-            analysis = self.db.get_analysis(tender.source, tender.external_id)
-            if analysis is None or analysis.error:
-                continue
-            if is_expired(tender.deadline):
-                continue
-            result = TenderResult(
-                tender=tender,
-                analysis=analysis,
-                is_new=tender.external_id in new_ids,
-            )
-            # Regional scope: construction/equipment only in Vitebsk city +
-            # Vitebsk district (unknown kept, others dropped); railway is RB-wide.
-            if not region_allowed(result):
-                continue
-            results.append(result)
+        sources = [SOURCE_NAME]
+        if getattr(self, "ice", None) is not None:
+            sources.append(ICE_SOURCE_NAME)
+        for source in sources:
+            for tender in self.db.suitable_tenders(min_score, source=source):
+                analysis = self.db.get_analysis(tender.source, tender.external_id)
+                if analysis is None or analysis.error:
+                    continue
+                if is_expired(tender.deadline):
+                    continue
+                result = TenderResult(
+                    tender=tender,
+                    analysis=analysis,
+                    is_new=tender.external_id in new_ids,
+                )
+                # Regional scope: construction/equipment only in Vitebsk city +
+                # Vitebsk district (unknown kept, others dropped); railway is RB-wide.
+                if not region_allowed(result):
+                    continue
+                results.append(result)
         results.sort(key=_score_sort_key)
         return results
 
@@ -511,13 +518,46 @@ class TenderBotService:
 
         tenders = self.source.collect(date_from, today)
         collection = self.source.last_collection
+        if getattr(self, "ice", None) is not None:
+            try:
+                ice_tenders = self.ice.collect(
+                    date_from, today, max_pages=self.config.icetrade_max_pages
+                )
+            except Exception as exc:
+                log.warning("icetrade: пропущен в этом цикле из-за ошибки: %s", exc)
+                ice_tenders = []
+        else:
+            ice_tenders = []
+        tenders = list(tenders) + list(ice_tenders)
+        # Deduplicate across the merged sources by (source, external_id).
+        seen: set[tuple[str, str]] = set()
+        deduped: list[Tender] = []
+        for tender in tenders:
+            key = (tender.source, tender.external_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(tender)
+        tenders = deduped
         stats.collected = len(tenders)
         log.info("Собрано уникальных тендеров: %d", stats.collected)
 
-        collected_ids = {tender.external_id for tender in tenders}
-        known_ids = self.db.known_external_ids(SOURCE_NAME, collected_ids)
-        new_ids = collected_ids - known_ids
-        stats.known = len(known_ids)
+        # Known/new per source (icetrade may store non-mirrored tenders under
+        # its own source).
+        known_pairs: set[tuple[str, str]] = set()
+        by_source: dict[str, list[str]] = {}
+        for tender in tenders:
+            by_source.setdefault(tender.source, []).append(tender.external_id)
+        for source, ids in by_source.items():
+            known_pairs.update(
+                (source, eid) for eid in self.db.known_external_ids(source, ids)
+            )
+        new_ids = {
+            tender.external_id
+            for tender in tenders
+            if (tender.source, tender.external_id) not in known_pairs
+        }
+        stats.known = len(known_pairs)
         stats.new_count = len(new_ids)
         log.info(
             "Из них уже видели раньше: %d, новых: %d",
@@ -566,9 +606,12 @@ class TenderBotService:
         assert self.analyzer is not None
         criteria_hash = self.analyzer.criteria_hash
         candidates: list[Tender] = []
-        previously_analyzed = self.db.analyzed_external_ids(
-            SOURCE_NAME, collected_ids
-        )
+        previously_analyzed: set[tuple[str, str]] = set()
+        for source, ids in by_source.items():
+            previously_analyzed.update(
+                (source, eid)
+                for eid in self.db.analyzed_external_ids(source, ids)
+            )
         skip_kind_counter = {
             "status": "skipped_status",
             "expired": "skipped_expired",
@@ -633,7 +676,7 @@ class TenderBotService:
             analysis = self.analyzer.analyze(tender, include_detail=tender.detail_loaded)
             self.db.save_analysis(tender, analysis)
             stats.analyzed += 1
-            if tender.external_id in previously_analyzed:
+            if (tender.source, tender.external_id) in previously_analyzed:
                 stats.reanalyzed += 1
             else:
                 stats.analyzed_first += 1
@@ -809,6 +852,9 @@ class TenderBotService:
     def close(self) -> None:
         self.db.close()
         self.http.close()
+        ice = getattr(self, "ice", None)
+        if ice is not None:
+            ice.close()
         self.ollama.close()
         if self.notifier is not None:
             self.notifier.close()
