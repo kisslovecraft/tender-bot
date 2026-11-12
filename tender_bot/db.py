@@ -155,14 +155,9 @@ class Database:
                 self.conn.execute(f"ALTER TABLE tenders ADD COLUMN {name} {declaration}")
         self.conn.commit()
 
-    def upsert_tender(self, tender: Tender) -> Tender:
-        now = now_iso()
-        row = self.conn.execute(
-            "SELECT first_seen_at FROM tenders WHERE source = ? AND external_id = ?",
-            (tender.source, tender.external_id),
-        ).fetchone()
-        first_seen = row["first_seen_at"] if row and row["first_seen_at"] else now
-
+    def _upsert_tender_row(
+        self, tender: Tender, first_seen: str, now: str
+    ) -> None:
         self.conn.execute(
             """
             INSERT INTO tenders (
@@ -226,6 +221,15 @@ class Database:
                 now,
             ),
         )
+
+    def upsert_tender(self, tender: Tender) -> Tender:
+        now = now_iso()
+        row = self.conn.execute(
+            "SELECT first_seen_at FROM tenders WHERE source = ? AND external_id = ?",
+            (tender.source, tender.external_id),
+        ).fetchone()
+        first_seen = row["first_seen_at"] if row and row["first_seen_at"] else now
+        self._upsert_tender_row(tender, first_seen, now)
         self.conn.commit()
         stored = self.get_tender(tender.source, tender.external_id)
         return stored or tender
@@ -573,12 +577,47 @@ class Database:
         )
         self.conn.commit()
 
-    def icetrade_watermark(self) -> int:
+    def get_icetrade_watermark(self) -> int:
+        """Watermark stored explicitly in bot_state (advanced continuously)."""
+        raw = self.get_state("icetrade_watermark")
+        try:
+            return int(raw or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def commit_icetrade_capture(
+        self, card_id: int, source: str, external_id: str, tender: Tender
+    ) -> None:
+        """Save icetrade card+tender and advance the watermark atomically.
+
+        Called in ascending card_id order; the watermark reaches exactly the
+        last fully persisted id, so an error later in the chain never loses
+        the tail (next run retries from watermark+1).
+        """
+        now = now_iso()
         row = self.conn.execute(
-            "SELECT MAX(CAST(card_id AS INTEGER)) AS m FROM icetrade_cards "
-            "WHERE card_id GLOB '[0-9]*'"
+            "SELECT first_seen_at FROM tenders WHERE source = ? AND external_id = ?",
+            (tender.source, tender.external_id),
         ).fetchone()
-        return int(row["m"] or 0)
+        first_seen = row["first_seen_at"] if row and row["first_seen_at"] else now
+        try:
+            self.conn.execute("BEGIN")
+            self._upsert_tender_row(tender, first_seen, now)
+            self.conn.execute(
+                "INSERT OR IGNORE INTO icetrade_cards(card_id, source, external_id) "
+                "VALUES (?, ?, ?)",
+                (str(card_id), source, external_id),
+            )
+            self.conn.execute(
+                "INSERT INTO bot_state(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+                "updated_at = excluded.updated_at",
+                ("icetrade_watermark", str(card_id), now),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def seed_icetrade_cards_from_tenders(self) -> None:
         """One-off: import already-stored icetrade tenders into the card cache

@@ -249,6 +249,13 @@ def test_topic_morning_digest_sends_each_topic(config, db, tmp_path):
         [rail, constr, equip], service.config, stats.as_report_dict()
     )
 
+    # Предзаполняем хеши тем равными текущему: единственная причина отправить —
+    # утро. На старом коде (общий digest_morning_at) отправлялась бы 1 тема.
+    from tender_bot.digest import report_fingerprint
+
+    for topic in ("railway", "construction", "equipment"):
+        db.set_state(f"digest_hash:{topic}", report_fingerprint(stats.report_paths.json))
+
     morning = datetime(2026, 11, 12, 8, 5, 0)
     service._send_topic_digests(stats, [rail, constr, equip], now=morning)
     assert len(notifier.documents) == 3  # все три темы, а не одна
@@ -260,6 +267,54 @@ def test_topic_morning_digest_sends_each_topic(config, db, tmp_path):
 
     # второй утренний прогон при тех же данных — ничего не шлём
     service._send_topic_digests(stats, [rail, constr, equip], now=morning)
+    assert len(notifier.documents) == 3
+
+
+def test_topic_daily_digest_sends_each_topic(config, db, tmp_path):
+    """Режим daily: каждая тема шлётся независимо (раньше — только первая)."""
+    import tender_bot.service as service_module
+    from datetime import datetime
+
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_send_report="daily",
+        telegram_topics_enabled=True,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+        report_dir=tmp_path / "reports-daily",
+    )
+
+    def result(external_id, category, title):
+        return TenderResult(
+            tender=make_tender(external_id=external_id, title=title),
+            analysis=make_analysis(category=category),
+        )
+
+    rail = result("rail", "ЖД-работы", "Укладка рельсов")
+    constr = result("constr", "ремонт", "Текущий ремонт помещений")
+    equip = result("equip", "техника", "Аренда экскаватора")
+    stats = service_module.RunStats(collected=3, new_count=0, results=3, model="m")
+    stats.report_paths = build_reports(
+        [rail, constr, equip], service.config, stats.as_report_dict()
+    )
+
+    midday = datetime(2026, 11, 12, 12, 0, 0)
+    service._send_topic_digests(stats, [rail, constr, equip], now=midday)
+    assert len(notifier.documents) == 3  # на старом коде было бы 1
+
+    for topic in ("railway", "construction", "equipment"):
+        assert db.get_state(f"digest_sent_at:{topic}") == midday.isoformat(
+            timespec="seconds"
+        )
+
+    # повтор в тот же день — ничего
+    service._send_topic_digests(stats, [rail, constr, equip], now=midday)
     assert len(notifier.documents) == 3
 
 

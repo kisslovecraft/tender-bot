@@ -9,21 +9,46 @@ if ($start -lt (Get-Date)) {
 }
 
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $scriptPath + '"')
-$trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 4)
+$repeat = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 4)
+
 $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
+    -WakeToRun `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -Hidden
 
+# Триггер на разблокировку сессии (бэст-эффект; если ОС не примет —
+# задача регистрируется без него).
+$triggers = @($repeat)
+try {
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $unlock = New-CimInstance -ClassName MSFT_TaskLogonTrigger `
+        -Namespace Root\Microsoft\Windows\TaskScheduler `
+        -ClientOnly `
+        -Property @{
+            Subject            = $user
+            UserId             = $user
+            TriggerType        = 9
+            Enabled            = $true
+            SessionChangeType  = 8   # SessionUnlock (локальная)
+        }
+    $triggers += $unlock
+} catch {
+    Write-Warning "Не удалось добавить триггер разблокировки сессии: $($_.Exception.Message)"
+}
+
 Register-ScheduledTask `
     -TaskName $taskName `
     -Action $action `
-    -Trigger $trigger `
+    -Trigger $triggers `
     -Settings $settings `
-    -Description 'Tender monitoring goszakupki.by' `
+    -Description 'Tender monitoring goszakupki.by + icetrade.by' `
     -Force | Out-Null
 
 Write-Host "Task '$taskName' created."
 Write-Host "Script: $scriptPath"
 Write-Host "First run: $start, then every 4 hours."
+if ($settings.WakeToRun) {
+    Write-Host "WakeToRun: включено (task wakes the PC)."
+}

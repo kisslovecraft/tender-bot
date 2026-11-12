@@ -151,9 +151,16 @@ class TenderBotService:
             delay=config.request_delay,
         )
         self.source = GoszakupkiSource(self.http, config)
-        self.ice = (
-            IceTradeSource(config, db=self.db) if config.icetrade_enabled else None
-        )
+        self._icetrade_init_error = ""
+        if config.icetrade_enabled:
+            try:
+                self.ice = IceTradeSource(config, db=self.db)
+            except Exception as exc:
+                self.ice = None
+                self._icetrade_init_error = str(exc)
+                log.error("icetrade: источник отключен из-за ошибки инициализации: %s", exc)
+        else:
+            self.ice = None
         self.ollama = OllamaClient(config)
         self.ollama_lifecycle = OllamaLifecycle(config)
         self.notifier = (
@@ -410,7 +417,7 @@ class TenderBotService:
             )
             send, reason = should_send_digest(
                 mode=self.config.telegram_send_report,
-                last_sent_at=self.db.get_state("digest_sent_at"),
+                last_sent_at=self.db.get_state(f"digest_sent_at:{topic}"),
                 last_morning_at=self.db.get_state(f"digest_morning_at:{topic}"),
                 last_hash=self.db.get_state(f"digest_hash:{topic}"),
                 current_hash=current_hash,
@@ -427,6 +434,7 @@ class TenderBotService:
                 html_path, caption, message_thread_id=thread
             )
             self.db.set_state(f"digest_hash:{topic}", current_hash)
+            self.db.set_state(f"digest_sent_at:{topic}", now.isoformat(timespec="seconds"))
             self.db.set_state("digest_sent_at", now.isoformat(timespec="seconds"))
             if self.config.telegram_send_report == "changes" and now.hour >= MORNING_HOUR:
                 self.db.set_state(
@@ -531,12 +539,13 @@ class TenderBotService:
                     date_from, today, max_pages=self.config.icetrade_max_pages
                 )
                 self.health.resolve("icetrade")
+                self.health.resolve("icetrade_error")
                 if self.ice.capped:
                     self.health.alert_once(
                         "icetrade_cap",
                         "⚙️ <b>icetrade</b>: достигнут потолок страниц сбора "
                         f"({self.config.icetrade_max_pages}). Данные неполные — "
-                        "проверьте источник.",
+                        "проверьте источник/знак.",
                     )
                 else:
                     self.health.resolve("icetrade_cap")
@@ -555,6 +564,13 @@ class TenderBotService:
                     f"<code>{html.escape(str(exc)[:500])}</code>",
                 )
                 ice_tenders = []
+        elif self._icetrade_init_error:
+            self.health.alert_once(
+                "icetrade",
+                "❌ <b>icetrade отключена</b>: ошибка инициализации\n"
+                f"<code>{html.escape(self._icetrade_init_error[:500])}</code>",
+            )
+            ice_tenders = []
         else:
             ice_tenders = []
         tenders = list(tenders) + list(ice_tenders)

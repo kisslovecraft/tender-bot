@@ -3,12 +3,7 @@ name = "tender-bot"
 version = "1.0.0"
 description = "Тендерный бот goszakupki.by / icetrade.by с локальным анализом Ollama"
 requires-python = ">=3.11"
-dependencies = [
-    "requests>=2.32",
-    "beautifulsoup4>=4.12",
-    "python-dotenv>=1.0",
-    "truststore>=0.10",
-]
+# Исполняемые зависимости описаны в requirements.txt (здесь их не дублируем).
 
 [tool.ruff]
 line-length = 100

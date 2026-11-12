@@ -4,7 +4,9 @@ import re
 import types
 from datetime import date, timedelta
 
-from tender_bot.sources.icetrade import IceTradeSource
+import pytest
+
+from tender_bot.sources.icetrade import IceTradeError, IceTradeSource
 
 LISTING = """<table id="auctions-list">
 <tr><th>Краткое описание предмета закупки</th><th>Наименование заказчика</th><th>Страна</th><th>Номер</th><th>Стоимость</th><th>Предложения до</th></tr>
@@ -103,22 +105,18 @@ def test_parse_card_without_gz_link_uses_ice_source():
     assert tender.region == "Витебская область"
 
 
-# --- watermark pagination + card cache -------------------------------------
+# --- watermark (bot_state) + atomic capture ---------------------------------
 class FakeIceDb:
-    def __init__(self):
-        self.cards: set[str] = set()
+    def __init__(self, seed: int = 0):
+        self.watermark = int(seed)
+        self.committed: list[tuple[int, str, str]] = []  # (card_id, source, external_id)
 
-    def seed_icetrade_cards_from_tenders(self):
-        pass
+    def get_icetrade_watermark(self) -> int:
+        return self.watermark
 
-    def get_icetrade_cards(self):
-        return set(self.cards)
-
-    def icetrade_watermark(self):
-        return max((int(c) for c in self.cards if c.isdigit()), default=0)
-
-    def add_icetrade_card(self, card_id, source, external_id):
-        self.cards.add(str(card_id))
+    def commit_icetrade_capture(self, card_id, source, external_id, tender):
+        self.watermark = int(card_id)
+        self.committed.append((int(card_id), source, external_id))
 
 
 def _listing(ids):
@@ -149,13 +147,14 @@ def _card(cid):
     )
 
 
-def _make_source(fake_db, pages, fetched=None, cap=15):
+def _make_source(fake_db, pages, fetched=None, cap=15, fail_cards=()):
     src = IceTradeSource.__new__(IceTradeSource)
     src._db = fake_db
     src._min_delay = 0.0
     src.config = types.SimpleNamespace(
         request_timeout=30, request_delay=0.0, icetrade_max_pages=cap
     )
+    fails = {int(x) for x in fail_cards}
 
     def fake_get(url):
         m = re.search(r"[?&]p=(\d+)", url)
@@ -164,39 +163,74 @@ def _make_source(fake_db, pages, fetched=None, cap=15):
             fetched.append(p)
         return _listing(pages.get(p, []))
 
+    def fake_card(cid):
+        if int(cid) in fails:
+            raise IceTradeError(f"fail {cid}")
+        return _card(cid)
+
     src._get = fake_get
-    src._get_card = lambda cid: _card(cid)
+    src._get_card = fake_card
     src.capped = False
     src.last_collection = None
     return src
 
 
-def test_collect_stops_by_watermark_and_caches_cards():
-    pages = {1: [300, 200, 100], 2: [90, 80], 3: []}
-    fetched: list[int] = []
-    fake_db = FakeIceDb()
-    src = _make_source(fake_db, pages, fetched)
-    today = date(2026, 11, 12)
+TODAY = date(2026, 11, 12)
 
-    res = src.collect(today - timedelta(days=2), today)
-    got = sorted(r.external_id for r in res)
-    assert got == ["ice100", "ice200", "ice300", "ice80", "ice90"]
-    assert fetched == [1, 2, 3]  # третья страница пустая — штатная остановка
-    assert fake_db.cards == {"100", "200", "300", "80", "90"}
 
-    # второй запуск: там же водяной знак (макс. 300) — новая страница 1 сразу стоп
-    fetched2: list[int] = []
-    src2 = _make_source(fake_db, pages, fetched2)
-    res2 = src2.collect(today - timedelta(days=2), today)
+def test_collect_ascending_and_watermark_stops():
+    pages = {1: [5, 4, 3, 2, 1]}
+    fake = FakeIceDb(seed=0)
+    src = _make_source(fake, pages)
+
+    res = src.collect(TODAY - timedelta(days=2), TODAY)
+    assert sorted(r.external_id for r in res) == ["ice1", "ice2", "ice3", "ice4", "ice5"]
+    assert fake.watermark == 5
+    assert [c[0] for c in fake.committed] == [1, 2, 3, 4, 5]
+
+    # повтор: все id <= знака -> сразу остановка
+    res2 = src.collect(TODAY - timedelta(days=2), TODAY)
     assert res2 == []
-    assert fetched2 == [1]
+    assert fake.watermark == 5
 
 
-def test_collect_caps_pages_and_marks_capped():
-    pages = {1: [501, 500], 2: [401, 400], 3: [301, 300]}
-    fake_db = FakeIceDb()
-    src = _make_source(fake_db, pages, cap=2)
-    today = date(2026, 11, 12)
-    src.collect(today - timedelta(days=2), today)
+def test_collect_after_card_failure_resumes_next_run():
+    pages = {1: [5, 4, 3, 2, 1]}
+    fake = FakeIceDb(seed=0)
+    src = _make_source(fake, pages, fail_cards=(2,))
+
+    with pytest.raises(IceTradeError):
+        src.collect(TODAY - timedelta(days=2), TODAY)
+    assert fake.watermark == 1  # карточка 1 сохранена, 2 упала -> знак 1
+    assert [c[0] for c in fake.committed] == [1]
+
+    # следующий запуск добирает хвост
+    src2 = _make_source(fake, pages)
+    res = src2.collect(TODAY - timedelta(days=2), TODAY)
+    assert sorted(r.external_id for r in res) == ["ice2", "ice3", "ice4", "ice5"]
+    assert fake.watermark == 5
+
+
+def test_collect_end_of_list_processes_all_fetched():
+    # Конца списка достаточно: обрабатываем по возрастанию всё, что увидели.
+    pages = {1: [3, 2]}
+    fake = FakeIceDb(seed=0)
+    src = _make_source(fake, pages)
+
+    res = src.collect(TODAY - timedelta(days=2), TODAY)
+    assert sorted(r.external_id for r in res) == ["ice2", "ice3"]
+    assert fake.watermark == 3
+    assert src.capped is False
+    assert [c[0] for c in fake.committed] == [2, 3]
+
+
+def test_collect_page_cap_marks_capped_and_keeps_tail():
+    pages = {1: list(range(2, 102))}  # 100 новых, но watermark далеко внизу
+    fake = FakeIceDb(seed=0)
+    src = _make_source(fake, pages, cap=1)
+
+    res = src.collect(TODAY - timedelta(days=2), TODAY)
+    assert res == []
+    assert fake.watermark == 0
     assert src.capped is True
-    assert src.last_collection.capped is True
+    assert fake.committed == []

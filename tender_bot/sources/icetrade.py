@@ -6,14 +6,17 @@ plus a link to the goszakupki.by invite (/etrade/view/<id>) — that id lets us
 store the tender under the same key goszakupki uses (zero-padded auc…) so the
 two sources naturally deduplicate in the report.
 
-Working rules (production, verified live):
-- search is a GET (the POST form we must never touch is the login form);
-- created_from/created_to filters work server-side (kept);
-- region markers r[1..7]: r2 = Витебская область;
-- cards are cached in the ``icetrade_cards`` table; we crawl by a watermark
-  (max already-seen card_id) and never re-download known cards;
-- Verification/403/empty → IceTradeError; the service alerts and skips the
-  source for that cycle, goszakupki keeps running.
+Collection uses an explicit watermark stored in ``bot_state.icetrade_watermark``.
+New cards are processed in ascending id order and each card + tender + the
+watermark advance are committed atomically; the watermark only moves to an id
+up to which every card is saved. An error or the page cap therefore never
+loses the tail: the next run resumes from watermark+1.
+
+Working rules (verified live):
+- search is a GET (the POST form is the login form — never used);
+- created_from/created_to filters work server-side;
+- Verification/403/short stub → IceTradeError; the service alerts and skips
+  the source for the cycle, goszakupki keeps running.
 """
 
 from __future__ import annotations
@@ -49,7 +52,6 @@ HEADERS = {
     "Cache-Control": "no-cache",
 }
 
-# Hard ceiling for listing pages per cycle (watermark normally stops earlier).
 PAGE_CAP = 15
 
 _DEFAULT_FILTERS = {
@@ -74,10 +76,10 @@ _DEFAULT_FILTERS = {
 }
 
 _RE_TOTAL = re.compile(r"Всего\s*[:]?\s*([\d\s]+)")
-# Every row (odd/even) carries rel="<id>"; even rows have an extra "nxt" class.
+_RE_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.S)
 _RE_ROW = re.compile(r'<tr[^>]*rel="(\d+)"[^>]*>(.*?)</tr>', re.S)
 _RE_GZ_LINK = re.compile(r'href="https://goszakupki\.by/etrade/view/(\d+)"')
-_RE_BLOCK = re.compile(r"заблокирован|Verification|Доступ к странице")
+_BLOCK_TITLE_WORDS = ("заблокирован", "verification", "доступ к странице")
 
 _request_lock = threading.Lock()
 
@@ -118,9 +120,6 @@ class IceTradeSource:
         self.last_collection = IceTradeCollection()
         self.capped = False
         self._min_delay = max(0.0, min(getattr(config, "request_delay", 1.0), 5.0))
-        if db is not None:
-            db.init()  # гарантирует наличие таблиц (изначальная инициализация может идти позже)
-            db.seed_icetrade_cards_from_tenders()
 
     # -- transport --------------------------------------------------------
     def _get(self, url: str) -> str:
@@ -135,14 +134,27 @@ class IceTradeSource:
         text = response.text
         if response.status_code in (403, 429):
             raise IceTradeError(f"HTTP {response.status_code} (блок автозапросов)")
-        if _RE_BLOCK.search(text):
-            raise IceTradeError("страница-заглушка (WAF/сброс)")
+        title = _RE_TITLE.search(text)
+        title_text = clean_text(title.group(1)).lower() if title else ""
+        if any(word in title_text for word in _BLOCK_TITLE_WORDS):
+            raise IceTradeError("страница-заглушка (WAF/сброс по заголовку)")
         if len(text) < 5000:
             raise IceTradeError(f"короткий ответ ({len(text)} байт)")
         return text
 
     def _get_card(self, card_id: str) -> str:
         return self._get(BASE + CARD_PATH.format(card_id=card_id))
+
+    def _get_card_with_retry(self, card_id: str, attempts: int = 3) -> str:
+        last: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._get_card(card_id)
+            except IceTradeError as exc:
+                last = exc
+                if attempt < attempts:
+                    time.sleep(self._min_delay + 1.0)
+        raise IceTradeError(f"карточка {card_id}: {last or 'неизвестная ошибка'}")
 
     # -- listing ----------------------------------------------------------
     def _listing_url(self, date_from: date, date_to: date, page: int, on_page: int) -> str:
@@ -236,7 +248,6 @@ class IceTradeSource:
         card_id = str(listing.get("card_id", ""))
         if gz_id:
             source = GZ_SOURCE_NAME
-            # goszakupki stores ids zero-padded to 10 digits, e.g. auc0003830500.
             external_id = f"auc{int(gz_id):010d}"
             url = f"https://goszakupki.by/etrade/view/{gz_id}"
         else:
@@ -286,14 +297,13 @@ class IceTradeSource:
     ) -> list[Tender]:
         cap = min(max_pages or getattr(self.config, "icetrade_max_pages", PAGE_CAP), PAGE_CAP)
         on_page = 100
-        known = self._db.get_icetrade_cards() if self._db else set()
-        watermark = self._db.icetrade_watermark() if self._db else 0
+        db = self._db
+        watermark = db.get_icetrade_watermark() if db else 0
 
-        tenders: list[Tender] = []
+        new_rows: list[dict] = []
         pages_read = 0
         seen_total = 0
-        truncated = False
-        capped = False
+        stop = "none"
         page = 1
         while page <= cap:
             html = self._get(self._listing_url(date_from, date_to, page, on_page))
@@ -302,50 +312,82 @@ class IceTradeSource:
             if total:
                 seen_total = total
             if not rows:
+                if total > 0:
+                    raise IceTradeError(
+                        f"пустой список при total={total} (обрыв/блок страницы)"
+                    )
+                stop = "end"
                 break
             pages_read = page
-            new_rows = [r for r in rows if r["card_id"] > watermark]
-            if not new_rows:
-                break  # всё на этой и следующих страницах уже видели
-            for row in new_rows:
-                if limit is not None and len(tenders) >= limit:
-                    truncated = True
-                    break
-                cid = str(row["card_id"])
-                if cid in known:
-                    continue
-                try:
-                    card_html = self._get_card(cid)
-                    tender, _gz = self.parse_card(card_html, row)
-                except IceTradeError:
-                    raise
-                except Exception as exc:
-                    log.warning("icetrade: ошибка карточки %s: %s", cid, exc)
-                    continue
-                if self._db is not None:
-                    self._db.add_icetrade_card(cid, tender.source, tender.external_id)
-                    known.add(cid)
-                tenders.append(tender)
-            if truncated:
-                break
+            new_here = [r for r in rows if r["card_id"] > watermark]
+            if not new_here:
+                stop = "boundary"
+                break  # всё новое уже собрано (водяной знак)
+            new_rows.extend(new_here)
+            if rows[-1]["card_id"] <= watermark:
+                stop = "boundary"
+                break  # эта страница перекрыла границу знака
+            if len(rows) < on_page:
+                stop = "end"
+                break  # конец списка
             if page >= cap:
-                capped = True
+                stop = "cap"
                 break
             page += 1
 
-        self.capped = capped
+        capped = stop == "cap"
+        if stop == "cap":
+            # Достигли потолка страниц, но не границы знака: есть нечитанный
+            # хвост ниже. Ничего не сохраняем и знак не двигаем — пропусков нет.
+            self.capped = True
+            self.last_collection = IceTradeCollection(
+                pages=pages_read,
+                listing_total=seen_total,
+                listing_collected=0,
+                capped=True,
+            )
+            log.warning(
+                "icetrade: потолок %d страниц, сбор отложен (знак %d)", cap, watermark
+            )
+            return []
+
+        # Обрабатываем по возрастанию id: знак растёт за каждую сохранённую
+        # карточку; ошибка карточки останавливает цепочку, оставляя хвост.
+        new_rows.sort(key=lambda row: int(row["card_id"]))
+        tenders: list[Tender] = []
+        truncated = False
+        for row in new_rows:
+            cid = int(row["card_id"])
+            if limit is not None and len(tenders) >= limit:
+                truncated = True
+                break
+            try:
+                card_html = self._get_card_with_retry(str(cid))
+                tender, _gz = self.parse_card(card_html, row)
+            except IceTradeError:
+                raise  # знак остаётся на прошлой карточке, следующий цикл доберёт
+            except Exception as exc:
+                log.warning("icetrade: ошибка карточки %s: %s", cid, exc)
+                raise IceTradeError(f"карточка {cid} не обработана: {exc}") from exc
+            if db is not None:
+                db.commit_icetrade_capture(cid, tender.source, tender.external_id, tender)
+            watermark = cid
+            tenders.append(tender)
+
+        self.capped = False
         self.last_collection = IceTradeCollection(
             pages=pages_read,
             listing_total=seen_total,
             listing_collected=len(tenders),
             truncated=truncated,
-            capped=capped,
+            capped=False,
         )
         log.info(
-            "icetrade: собрано %d тендеров за %d стр. (всего ~%d, потолок=%s)",
+            "icetrade: собрано %d тендеров за %d стр. (всего ~%d, знак=%d, потолок=%s)",
             len(tenders),
             pages_read,
             seen_total,
+            watermark,
             capped,
         )
         return tenders
