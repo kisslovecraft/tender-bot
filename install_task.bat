@@ -13,5 +13,7 @@ echo.
 echo Task details:
 schtasks /Query /TN "TenderBot" /V /FO LIST
 echo.
-echo To remove the task, run remove_task.bat
+schtasks /Query /TN "TenderBotRepass" /V /FO LIST
+echo.
+echo To remove the tasks, run remove_task.bat
 pause

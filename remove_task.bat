@@ -1,19 +1,24 @@
 @echo off
 setlocal
 
-schtasks /Query /TN "TenderBot" >nul 2>&1
-if errorlevel 1 (
-    echo Task "TenderBot" not found.
-    pause
-    exit /b 0
+set "FAILED="
+for %%T in ("TenderBot" "TenderBotRepass") do (
+    schtasks /Query /TN %%~T >nul 2>&1
+    if errorlevel 1 (
+        echo Task %%~T not found.
+    ) else (
+        schtasks /Delete /TN %%~T /F
+        if errorlevel 1 (
+            echo [ERROR] Failed to delete task %%~T.
+            set "FAILED=1"
+        ) else (
+            echo Task %%~T deleted.
+        )
+    )
 )
 
-schtasks /Delete /TN "TenderBot" /F
-if errorlevel 1 (
-    echo [ERROR] Failed to delete the task.
+if defined FAILED (
     pause
     exit /b 1
 )
-
-echo Task "TenderBot" deleted.
 pause
