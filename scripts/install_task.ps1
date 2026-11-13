@@ -52,3 +52,27 @@ Write-Host "First run: $start, then every 4 hours."
 if ($settings.WakeToRun) {
     Write-Host "WakeToRun: включено (task wakes the PC)."
 }
+
+# Еженедельный прогон ИИ без предфильтра (воскресенье 10:00), отчёт — в ALERT.
+$repassName = 'TenderBotRepass'
+$repassScript = Join-Path $PSScriptRoot 'task_run_repass.bat'
+$repassAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $repassScript + '"')
+$repassTrigger = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 `
+    -DaysOfWeek Sunday -At '10:00'
+$repassSettings = New-ScheduledTaskSettingsSet `
+    -StartWhenAvailable `
+    -WakeToRun `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -Hidden
+
+Register-ScheduledTask `
+    -TaskName $repassName `
+    -Action $repassAction `
+    -Trigger $repassTrigger `
+    -Settings $repassSettings `
+    -Description 'Weekly AI re-pass without the scripted prefilter, report to ALERT' `
+    -Force | Out-Null
+
+Write-Host ""
+Write-Host "Task '$repassName' created. Weekly Sunday 10:00, report to ALERT."

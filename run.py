@@ -31,6 +31,8 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--test-telegram", action="store_true", help="отправить тестовое сообщение в Telegram")
 
     parser.add_argument("--force", action="store_true", help="повторно анализировать уже обработанные тендеры")
+    parser.add_argument("--repass", action="store_true", help="прогон ИИ без предфильтра (ручной контроль)")
+    parser.add_argument("--alert", action="store_true", help="(совместно с --repass) отправить отчёт «упущенных» в тему ALERT")
     parser.add_argument("--no-telegram", action="store_true", help="не отправлять сообщения в Telegram в этом запуске")
     parser.add_argument("--skip-if-locked", action="store_true", help="если другой запуск уже идёт — штатно пропустить цикл (код 0); для плановых заданий")
     parser.add_argument("--limit", type=int, default=None, help="ограничить число тендеров для анализа ИИ")
@@ -224,6 +226,30 @@ def _main(argv: list[str] | None = None) -> int:
         return _run_test_telegram(config)
     if args.check:
         return _run_check(config)
+    if args.repass:
+        from tender_bot.lock import SingleInstanceLock
+
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        lock = SingleInstanceLock(config.data_dir / "bot.lock")
+        if not lock.acquire():
+            print(f"Бот уже запущен (PID {lock.holder_pid() or '?'}). Дождитесь завершения.")
+            return 2
+        service: TenderBotService | None = None
+        try:
+            service = TenderBotService(config)
+            analyzed, missed = service.repass_no_prefilter(
+                alert_to_telegram=args.alert, limit=args.limit
+            )
+            print(f"\nПрогон без предфильтра: {analyzed} проанализировано, "
+                  f"упущенных с баллом >= {config.ai_min_score}: {len(missed)}.")
+            return 0
+        except Exception:
+            log.exception("Критическая ошибка в прогоне --repass")
+            return 1
+        finally:
+            if service is not None:
+                service.close()
+            lock.release()
     return _run_service(config, args)
 
 

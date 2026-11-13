@@ -473,6 +473,148 @@ class TenderBotService:
             if lifecycle is not None:
                 lifecycle.stop()
 
+    def repass_no_prefilter(
+        self,
+        alert_to_telegram: bool = False,
+        limit: int | None = None,
+    ) -> tuple[int, list[dict[str, object]]]:
+        """Run the AI over every tender the scripted funnel previously hid.
+
+        This is a deliberate second pass WITHOUT the negative-keyword / status /
+        expiry prefilter. It picks every tender that was either rejected by the
+        prefilter (``ai_model='prefilter'``) or never analyzed, runs the real
+        model, stores the result, and reports the "we would have missed these"
+        list (prefilter-skipped tenders that scored >= AI_MIN_SCORE). When
+        ``alert_to_telegram`` is set the report is also sent to the ALERT topic.
+
+        It does not touch the normal cycle: no collection, no digest, no
+        per-topic pages.
+        """
+        self.config.validate()
+        self.db.init()
+        started = time.monotonic()
+        try:
+            lifecycle = getattr(self, "ollama_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.ensure_running(self.ollama)
+            wait_for_ollama(
+                self.ollama,
+                timeout=self.config.ollama_wait_seconds,
+                interval=self.config.ollama_wait_interval,
+            )
+        except OllamaError as exc:
+            self.health.alert_once(
+                "ollama", "❌ <b>Ollama недоступна</b>\n"
+                f"<code>{html.escape(str(exc)[:1000])}</code>\n"
+                "Прогон без предфильтра не выполнен."
+            )
+            raise
+        self.health.resolve("ollama")
+
+        if self.analyzer is None:
+            self.analyzer = TenderAnalyzer(
+                self.ollama, self.config, self.config.criteria_text
+            )
+        min_score = self.config.ai_min_score
+
+        rows = self.db.conn.execute(
+            "SELECT * FROM tenders WHERE ai_model = 'prefilter' OR analyzed_at IS NULL "
+            "ORDER BY source, first_seen_at"
+        ).fetchall()
+        if limit is not None and limit > 0:
+            rows = rows[:limit]
+
+        missed: list[dict[str, object]] = []
+        analyzed = 0
+        errors = 0
+        log.info(
+            "Прогон без предфильтра: %d тендеров, модель %s, порог ИИ %d",
+            len(rows),
+            self.config.ollama_model,
+            min_score,
+        )
+        for idx, row in enumerate(rows, 1):
+            tender = self.db._row_to_tender(row)
+            was_prefilter = row["ai_model"] == "prefilter"
+            analysis = self.analyzer.analyze(tender, include_detail=tender.detail_loaded)
+            self.db.save_analysis(tender, analysis)
+            analyzed += 1
+            if analysis.error:
+                errors += 1
+                continue
+            if was_prefilter and (analysis.score or 0) >= min_score:
+                missed.append(
+                    {
+                        "tender": tender,
+                        "analysis": analysis,
+                        "old_reason": row["ai_reason"] or "",
+                    }
+                )
+            if idx % 100 == 0 or idx == len(rows):
+                log.info("[%d/%d] проанализировано=%d ошибок=%d", idx, len(rows), analyzed, errors)
+
+        missed.sort(key=lambda item: -int(item["analysis"].score))  # type: ignore[arg-type]
+        self._send_repass_report(missed, analyzed=analyzed, errors=errors,
+                                 alert_to_telegram=alert_to_telegram,
+                                 elapsed=time.monotonic() - started)
+        # Keep a lightweight record for status.json / observability.
+        self.db.set_state("last_repass_at", now_iso())
+        self.db.set_state("last_repass_analyzed", str(analyzed))
+        self.db.set_state("last_repass_missed", str(len(missed)))
+        log.info(
+            "Прогон без предфильтра завершён: %d обработано, %d ошибок, %d упущенных",
+            analyzed, errors, len(missed),
+        )
+        return analyzed, missed
+
+    def _send_repass_report(
+        self,
+        missed: list[dict[str, object]],
+        *,
+        analyzed: int,
+        errors: int,
+        alert_to_telegram: bool,
+        elapsed: float,
+    ) -> None:
+        """Print (and optionally send to ALERT) the repass findings."""
+        minutes = elapsed / 60
+
+        def line(item: dict[str, object]) -> str:
+            t = item["tender"]
+            a = item["analysis"]
+            region = f", {t.region}" if t.region else ""
+            return (
+                f"• <b>{a.score}/10</b> — {html.escape(t.title)}"
+                f"{html.escape(region)}\n"
+                f"  отсеяно предфильтром: {html.escape(str(item['old_reason']))}\n"
+                f"  ИИ: {html.escape(str(a.reason))}"
+            )
+
+        header = (
+            f"🔎 <b>Недельный ИИ-обход без предфильтра</b>\n"
+            f"Проанализировано: {analyzed}, ошибок: {errors}, "
+            f"затрачено {minutes:.1f} мин."
+        )
+        if not missed:
+            body = "\nУпущенных нет — воронка ничего важного не прячет."
+        else:
+            head = f"\n\n<b>Упущено потенциально интересного: {len(missed)}</b>"
+            tail = "\n".join(line(item) for item in missed[:20])
+            if len(missed) > 20:
+                tail += f"\n… ещё {len(missed) - 20}"
+            body = head + "\n" + tail
+        full = header + "\n" + body
+        print(full.replace("<b>", "").replace("</b>", "").replace("<code>", "").replace("</code>", ""))
+        if alert_to_telegram and self.notifier is not None:
+            try:
+                thread = self.config.telegram_alert_thread_id or 0
+                if thread > 0:
+                    self.notifier.send_message(full, message_thread_id=thread)
+                else:
+                    self.notifier.send_message(full)
+            except TelegramError as exc:
+                log.error("Не удалось отправить отчёт репасса в Telegram: %s", exc)
+
     def _alert_cycle_exception(self, exc: Exception) -> None:
         try:
             self.db.init()

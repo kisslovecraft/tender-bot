@@ -776,3 +776,94 @@ def test_funnel_lines_separate_new_and_known_unanalyzed():
         "(впервые: 2, повторно: 1), отложено: 2."
     ) in text
     assert "Оценено ИИ: 4 (впервые: 3, повторных анализов: 1)." in text
+
+
+class FakeRepassAnalyzer:
+    def __init__(self, analysis):
+        self.analysis = analysis
+        self.calls = 0
+        self.criteria_hash = "test"
+
+    def analyze(self, tender, include_detail=True):
+        self.calls += 1
+        return self.analysis
+
+
+class FakeRepassHealth:
+    def __init__(self):
+        self.resolved = []
+
+    def alert_once(self, key, message):
+        return True
+
+    def resolve(self, key):
+        self.resolved.append(key)
+
+
+def _repass_service(config, db, analyzer, notifier=None):
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = config
+    service.db = db
+    service.analyzer = analyzer
+    service.notifier = notifier
+    service.health = FakeRepassHealth()
+    service.ollama_lifecycle = None
+    service.ollama = None
+    return service
+
+
+def test_repass_analyzes_prefilter_skips_and_reports_misses(config, db, monkeypatch):
+    # Тендер, который предфильтр ранее отбраковал (ai_model='prefilter').
+    skipped = db.upsert_tender(make_tender(
+        external_id="auc2", title="Выполнение работ по ремонту крыши",
+    ))
+    db.conn.execute(
+        "UPDATE tenders SET ai_model='prefilter', analyzed_at='2026-11-10T08:00:00', "
+        "ai_reason='исключено предфильтром: обучен', ai_score=0 WHERE source=? AND external_id=?",
+        (skipped.source, skipped.external_id),
+    )
+    db.conn.commit()
+
+    analyzer = FakeRepassAnalyzer(make_analysis(score=7, relevant=True, category="Кровля",
+                                                reason="Ремонт кровли в профиле."))
+    service = _repass_service(config, db, analyzer)
+    service._send_repass_report = lambda *a, **k: None  # отчёт проверим отдельным тестом
+    monkeypatch.setattr("tender_bot.service.wait_for_ollama", lambda *a, **k: None)
+
+    analyzed, missed = service.repass_no_prefilter(alert_to_telegram=False)
+
+    assert analyzed == 1
+    assert analyzer.calls == 1
+    assert len(missed) == 1
+    assert missed[0]["tender"].external_id == "auc2"
+    assert missed[0]["old_reason"] == "исключено предфильтром: обучен"
+    row = db.conn.execute(
+        "SELECT ai_model, ai_score FROM tenders WHERE source='goszakupki' AND external_id='auc2'"
+    ).fetchone()
+    assert row["ai_model"] == "qwen2.5:7b"
+    assert row["ai_score"] == 7
+    assert db.get_state("last_repass_at")
+
+
+def test_repass_skips_already_analyzed_and_empty_missed_report(config, db, monkeypatch):
+    analyzed_tender = db.upsert_tender(make_tender(
+        external_id="auc3", title="Уже оценён",
+    ))
+    db.conn.execute(
+        "UPDATE tenders SET ai_model='qwen2.5:7b', analyzed_at='2026-11-10T08:00:00', "
+        "ai_score=9 WHERE source=? AND external_id=?",
+        (analyzed_tender.source, analyzed_tender.external_id),
+    )
+    db.conn.commit()
+
+    analyzer = FakeRepassAnalyzer(make_analysis(score=9))
+    service = _repass_service(config, db, analyzer)
+    monkeypatch.setattr("tender_bot.service.wait_for_ollama", lambda *a, **k: None)
+    service._send_repass_report = lambda *a, **k: None
+
+    analyzed, missed = service.repass_no_prefilter(alert_to_telegram=False)
+
+    # qwen-проанализированный тендер переанализирован не должен быть.
+    assert analyzed == 0
+    assert analyzer.calls == 0
+    assert missed == []
