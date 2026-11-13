@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $taskName = 'TenderBot'
 $scriptPath = Join-Path $PSScriptRoot 'task_run.bat'
@@ -18,36 +18,73 @@ $settings = New-ScheduledTaskSettingsSet `
     -DontStopIfGoingOnBatteries `
     -Hidden
 
-# Триггер на разблокировку сессии (бэст-эффект; если ОС не примет —
-# задача регистрируется без него).
-$triggers = @($repeat)
-try {
-    $user = "$env:USERDOMAIN\$env:USERNAME"
-    $unlock = New-CimInstance -ClassName MSFT_TaskLogonTrigger `
-        -Namespace Root\Microsoft\Windows\TaskScheduler `
-        -ClientOnly `
-        -Property @{
-            Subject            = $user
-            UserId             = $user
-            TriggerType        = 9
-            Enabled            = $true
-            SessionChangeType  = 8   # SessionUnlock (локальная)
+# Триггер на разблокировку сессии (best-effort). На части сборок ОС
+# CIM-триггер не принимается вместе с триггером New-ScheduledTaskTrigger —
+# тогда регистрируем с обычным (повторяющимся) и предупреждаем.
+function Register-WithUnlock {
+    param(
+        [string]$Name,
+        [object]$Action,
+        [object[]]$BaseTriggers,
+        [object]$Settings,
+        [string]$Description
+    )
+    $unlock = $null
+    try {
+        $user = "$env:USERDOMAIN\$env:USERNAME"
+        $unlock = New-CimInstance -ClassName MSFT_TaskLogonTrigger `
+            -Namespace Root\Microsoft\Windows\TaskScheduler `
+            -ClientOnly `
+            -Property @{
+                Subject            = $user
+                UserId             = $user
+                TriggerType        = 9
+                Enabled            = $true
+                SessionChangeType  = 8   # SessionUnlock (локальная)
+            }
+    } catch {
+        Write-Warning "Не удалось построить триггер разблокировки: $($_.Exception.Message)"
+        $unlock = $null
+    }
+
+    if ($unlock -ne $null) {
+        # PowerShell может принять CIM-объект целиком, но не массив смешанных
+        # типов; пробуем два варианта передачи.
+        foreach ($var in @(@($unlock), @($BaseTriggers + $unlock))) {
+            try {
+                Register-ScheduledTask `
+                    -TaskName $Name `
+                    -Action $Action `
+                    -Trigger $var `
+                    -Settings $Settings `
+                    -Description $Description `
+                    -Force | Out-Null
+                Write-Host "Task '$Name' created (с триггером разблокировки сессии)."
+                return
+            } catch {
+                # пробуем следующий вариант
+            }
         }
-    $triggers += $unlock
-} catch {
-    Write-Warning "Не удалось добавить триггер разблокировки сессии: $($_.Exception.Message)"
+    }
+
+    # Фолбэк: только базовые триггеры (повтор / расписание).
+    Register-ScheduledTask `
+        -TaskName $Name `
+        -Action $Action `
+        -Trigger $BaseTriggers `
+        -Settings $Settings `
+        -Description $Description `
+        -Force | Out-Null
+    Write-Host "Task '$Name' created (триггер разблокировки не применён — версия ОС не приняла)."
 }
 
-Register-ScheduledTask `
-    -TaskName $taskName `
+Register-WithUnlock `
+    -Name $taskName `
     -Action $action `
-    -Trigger $triggers `
+    -BaseTriggers @($repeat) `
     -Settings $settings `
-    -Description 'Tender monitoring goszakupki.by + icetrade.by' `
-    -Force | Out-Null
+    -Description 'Tender monitoring goszakupki.by + icetrade.by'
 
-Write-Host "Task '$taskName' created."
-Write-Host "Script: $scriptPath"
 Write-Host "First run: $start, then every 4 hours."
 if ($settings.WakeToRun) {
     Write-Host "WakeToRun: включено (task wakes the PC)."
