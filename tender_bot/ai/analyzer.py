@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 # Bump this whenever the deterministic guardrails below change. Analyses store
 # the version so the service can re-evaluate tenders automatically after a fix.
-GUARDRAILS_VERSION = "2"
+GUARDRAILS_VERSION = "3"
 
 OTHER_REGION_MARKERS = (
     "минск",
@@ -233,6 +233,11 @@ def _is_equipment_purchase(tender: Tender) -> bool:
         return False
     if "аренд" in text or "экипаж" in text:
         return False
+    # Путевые ЖД-работы («ремонт кранового пути», «рихтовка пути») — это работы
+    # по рельсовому пути, а не покупка/ремонт техники. Не путать со словом «кран»,
+    # которое встречается внутри «кранового пути».
+    if _is_railway(tender):
+        return False
     if REPAIR_EQUIPMENT_RE.search(title):
         return True
     if any(word in title for word in RENTAL_WORDS):
@@ -328,6 +333,15 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
             score = 7
             relevant = True
             notes.append("ЖД-работы рассматриваются по всей Беларуси")
+
+    if railway and score == 5 and not mismatch_capped and not hard_capped:
+        # ЖД-лот, который модель оценила как 5 без явного «не профиль»:
+        # показать как «требует проверки» (6), а не прятать. Это покрывает
+        # путевые работы типа «ремонт кранового пути», «рихтовка пути»,
+        # где техника не упомянута явно.
+        score = 6
+        relevant = True
+        notes.append("ЖД-работа с неопределённостью — проверить вручную")
 
     reason = analysis.reason
     if notes:

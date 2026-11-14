@@ -479,6 +479,38 @@ def test_guardrails_do_not_cap_lower_priority_works():
     assert "несоответствие профилю" not in result.reason
 
 
+def test_guardrails_raise_uncertain_railway_works_to_six():
+    # «Ремонт кранового пути» — ЖД-работа, распознанная по паттерну; модель
+    # дала 5 «техника не в арсенале» без явного «не профиль». Должна подняться
+    # до 6 как «проверить вручную» (не прятаться).
+    tender = make_tender(
+        title="Закупка работ по ремонту кранового пути козлового крана КК-1-20",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+    )
+    result = apply_guardrails(
+        tender,
+        make_analysis(
+            score=5,
+            relevant=False,
+            reason="Работы соответствуют профилю, но техника не в основном арсенале.",
+        ),
+    )
+    assert result.score == 6
+    assert result.relevant is True
+    assert "проверить вручную" in result.reason
+
+
+def test_guardrails_do_not_raise_high_score_railway():
+    # Балл уже выше 5 — мягкое поднятие не применяется.
+    tender = make_tender(
+        title="Ремонт стрелочного перевода железнодорожного пути",
+        region="Могилевская область",
+    )
+    result = apply_guardrails(tender, make_analysis(score=7, relevant=True))
+    assert result.score == 7
+
+
 def test_guardrails_ignore_model_geography_error_in_reason():
     tender = make_tender(region="Витебская область", delivery_place="г. Орша")
     result = apply_guardrails(
