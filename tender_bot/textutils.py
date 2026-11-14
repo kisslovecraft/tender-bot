@@ -141,17 +141,17 @@ def extract_phone(value: str | None) -> str:
 def format_contact(raw: str, limit: int = 220) -> str:
     """Format 'Контактные данные' into a short, useful string.
 
-    Prefers the 'Имя: телефон' first line, falls back to a truncated raw text.
+    Prefers the first 'Имя: телефон' line, falls back to a truncated raw text.
     """
-    text = clean_text(raw)
-    if not text:
+    if not raw:
         return ""
-    # Разбиваем на строки, ищем первую, содержащую телефон.
-    for line in text.replace("\r", "\n").split("\n"):
+    # Делим на строки ДО схлопывания пробелов, чтобы clean_text не склеил
+    # переносы в одну линию.
+    for line in str(raw).replace("\r", "\n").split("\n"):
         line = clean_text(line)
         if line and _PHONE_RE.search(line):
             return truncate(line, limit)
-    return truncate(text, limit)
+    return truncate(clean_text(raw), limit)
 
 
 def now_iso() -> str:
