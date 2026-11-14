@@ -240,7 +240,6 @@ class TenderBotService:
         listing. Such tenders must stay in the report and digest.
         """
         results: list[TenderResult] = []
-        seen: set[tuple[str, str]] = set()
         sources = [SOURCE_NAME]
         if self.config.icetrade_enabled:
             sources.append(ICE_SOURCE_NAME)
@@ -251,7 +250,6 @@ class TenderBotService:
                     continue
                 if is_expired(tender.deadline):
                     continue
-                seen.add((tender.source, tender.external_id))
                 result = TenderResult(
                     tender=tender,
                     analysis=analysis,
@@ -262,33 +260,6 @@ class TenderBotService:
                 if not region_allowed(result):
                     continue
                 results.append(result)
-
-        # Railway tenders are rare and important even when the local model
-        # scores them low (5 and below). Include every live, analyzed railway
-        # tender regardless of the AI verdict so the railway topic always gets
-        # everything we saw on the tracks.
-        for source in sources:
-            for tender in self.db.analyzed_tenders(source=source):
-                key = (tender.source, tender.external_id)
-                if key in seen:
-                    continue
-                analysis = self.db.get_analysis(tender.source, tender.external_id)
-                if analysis is None or analysis.error:
-                    continue
-                if is_expired(tender.deadline):
-                    continue
-                if analysis.score >= min_score:
-                    continue  # уже покрыт основной выборкой
-                result = TenderResult(
-                    tender=tender,
-                    analysis=analysis,
-                    is_new=tender.external_id in new_ids,
-                )
-                if assign_topic(result) != TOPIC_RAILWAY:
-                    continue
-                seen.add(key)
-                results.append(result)
-
         results.sort(key=_score_sort_key)
         return results
 
@@ -301,16 +272,13 @@ class TenderBotService:
     ) -> bool:
         if no_telegram or self.notifier is None:
             return False
-        if analysis.error:
-            return False
-        result = TenderResult(tender=tender, analysis=analysis)
-        is_railway = assign_topic(result) == TOPIC_RAILWAY
-        if not is_railway and analysis.score < self.config.telegram_min_score:
+        if analysis.error or analysis.score < self.config.telegram_min_score:
             return False
         if is_expired(tender.deadline):
             return False
         if self.db.is_notified(tender.source, tender.external_id):
             return False
+        result = TenderResult(tender=tender, analysis=analysis)
         if not region_allowed(result):
             return False
         sent = self.notifier.send_results(

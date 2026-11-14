@@ -183,6 +183,16 @@ def test_is_railway_detects_keywords_and_abbreviation():
     assert not _is_railway(make_tender(title="Ремонт принтеров"))
 
 
+def test_is_railway_detects_crane_and_subcrane_track_work():
+    assert _is_railway(make_tender(title="Ремонт подкрановых путей"))
+    assert _is_railway(make_tender(title="Ремонт подкранового пути"))
+    assert _is_railway(
+        make_tender(title="Закупка работ по ремонту кранового пути козлового крана КК-1-20")
+    )
+    assert _is_railway(make_tender(title="Устройство крановых путей"))
+    assert not _is_railway(make_tender(title="Ремонт автомобильной дороги"))
+
+
 def test_is_railway_ignores_address_and_station_delivery():
     assert not _is_railway(
         make_tender(
