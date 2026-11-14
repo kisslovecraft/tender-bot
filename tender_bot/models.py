@@ -24,6 +24,7 @@ class Tender:
     published: str = ""
     delivery_place: str = ""
     okrb: str = ""
+    contact: str = ""
     detail_loaded: bool = False
     detail_rechecked: bool = False
     lots: list[dict[str, str]] = field(default_factory=list)
@@ -54,6 +55,7 @@ class Tender:
             "industry": self.industry,
             "delivery_place": self.delivery_place,
             "okrb": self.okrb,
+            "contact": self.contact,
         }
         if include_detail:
             if self.lots:

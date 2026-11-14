@@ -163,12 +163,15 @@ class TelegramNotifier:
         customer = _escape(truncate(tender.customer, 180))
         price = _escape(tender.display_price)
         deadline = _escape(format_deadline(tender.deadline))
+        contact = _escape(truncate(tender.contact, 160))
         category = _escape(truncate(analysis.category, 100))
         reason = _escape(truncate(analysis.reason, 350))
 
         lines = [f'🎯 <b>{analysis.score}/10</b> — <a href="{url}">{title}</a>', ""]
         if customer:
             lines.append(f"🏢 <b>Заказчик:</b> {customer}")
+        if contact:
+            lines.append(f"📞 <b>Контакты:</b> {contact}")
         if price:
             lines.append(f"💰 <b>Цена:</b> {price}")
         if deadline:

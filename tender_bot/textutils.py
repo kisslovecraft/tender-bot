@@ -122,5 +122,37 @@ def truncate(value: str | None, limit: int) -> str:
     return text[: max(0, limit - 1)].rstrip() + "…"
 
 
+# Телефоны на сайте записаны как "+375 29 704 64 75", "+375 17 360 79 00",
+# "+375(29)123-45-67", "8 017 360 79 00", "8 029 704 64 75" ит.п.
+_PHONE_RE = re.compile(r"(?:\+375|8\s?0(?:29|33|25|44|17|16|162))[\d\s()\-]{6,}(?:\d)")
+
+
+def extract_phone(value: str | None) -> str:
+    """Return the first phone number found in the text (normalized a bit)."""
+    if not value:
+        return ""
+    match = _PHONE_RE.search(str(value))
+    if not match:
+        return ""
+    phone = re.sub(r"[\s\-()]*(?<!\d)-(?!\d)", "", match.group(0)).strip()
+    return re.sub(r"\s+", " ", phone).strip() or match.group(0).strip()
+
+
+def format_contact(raw: str, limit: int = 220) -> str:
+    """Format 'Контактные данные' into a short, useful string.
+
+    Prefers the 'Имя: телефон' first line, falls back to a truncated raw text.
+    """
+    text = clean_text(raw)
+    if not text:
+        return ""
+    # Разбиваем на строки, ищем первую, содержащую телефон.
+    for line in text.replace("\r", "\n").split("\n"):
+        line = clean_text(line)
+        if line and _PHONE_RE.search(line):
+            return truncate(line, limit)
+    return truncate(text, limit)
+
+
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")

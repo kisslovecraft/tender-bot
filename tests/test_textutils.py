@@ -7,6 +7,8 @@ import pytest
 from tender_bot.textutils import (
     clean_text,
     contains_any,
+    extract_phone,
+    format_contact,
     format_deadline,
     format_price,
     is_expired,
@@ -84,6 +86,25 @@ def test_format_deadline_keeps_time_and_marks_today():
     assert format_deadline("10.11.2026 — истекает сегодня", today) == (
         "10.11.2026 — истекает сегодня"
     )
+
+
+def test_extract_phone_and_format_contact():
+    assert extract_phone("Иванов И., +375 33 309 32 31") == "+375 33 309 32 31"
+    assert extract_phone("тел. +375(29)123-45-67") == "+375(29)123-45-67"
+    assert extract_phone("8 017 360 79 00 доб. 1") == "8 017 360 79 00"
+    assert extract_phone("без телефонов") == ""
+    assert extract_phone("") == ""
+
+    # Предпочтение строке с телефоном, обрезание до лимита.
+    raw = (
+        "Вероника Валерьевна, Татьяна Михайловна по вопросам процедуры\n"
+        "+375 17 360-79 00\nЮрий Владимирович +375 29 704 64 75 по техн. вопросам"
+    )
+    assert format_contact(raw) == "+375 17 360-79 00"
+    long = "Фамилия Имя Отчество очень длинное " * 4 + "+375 29 111 22 33"
+    assert len(format_contact(long, 60)) <= 60
+    assert "обучен" not in format_contact(long, 60)
+    assert format_contact("") == ""
 
 
 def test_truncate():

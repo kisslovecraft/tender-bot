@@ -31,7 +31,7 @@ from datetime import date
 import requests
 
 from ..models import Tender
-from ..textutils import clean_text, parse_price
+from ..textutils import clean_text, format_contact, parse_price
 
 log = logging.getLogger(__name__)
 
@@ -233,6 +233,11 @@ class IceTradeSource:
         published = value_after("Дата размещения приглашения")
         deadline = value_after("Дата окончания приема предложений") or listing.get("deadline", "")
         okrb = value_after("Код группировки предмета закупки по ОКРБ")
+        contact = format_contact(
+            value_after("Контактные номера работников")
+            or value_after("Контактные данные")
+            or value_after("Контакт")
+        )
         card_price = value_after("Общая ориентировочная стоимость закупки")
         price_txt = card_price if card_price else listing.get("price_raw", "")
         price_byn = parse_price(price_txt)
@@ -272,6 +277,7 @@ class IceTradeSource:
             published=published,
             delivery_place=place,
             okrb=okrb,
+            contact=contact,
             detail_loaded=True,
             detail_rechecked=False,
         )

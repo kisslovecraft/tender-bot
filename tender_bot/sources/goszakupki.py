@@ -13,7 +13,7 @@ from ..config import Config
 from ..documents import normalize_document
 from ..http import HttpClient
 from ..models import Tender
-from ..textutils import clean_text, normalize_text, parse_price, truncate
+from ..textutils import clean_text, format_contact, normalize_text, parse_price, truncate
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +55,7 @@ class DetailData:
     published: str = ""
     delivery_place: str = ""
     okrb: str = ""
+    contact: str = ""
     lots: list[dict[str, str]] = field(default_factory=list)
     documents: list[dict[str, str]] = field(default_factory=list)
     detail_text: str = ""
@@ -394,6 +395,9 @@ def parse_detail(html: str, url: str, base_url: str) -> DetailData:
     ) or _extract_delivery(raw_lots)
     okrb = _field(pairs, ["код предмета закупки по окрб", "окрб"]) or _extract_okrb(raw_lots)
     region = _field(pairs, ["область", "регион"]) or _parse_region(customer_address, delivery_place)
+    contact = format_contact(
+        _field(pairs, ["контактные данные", "контактный", "контакты"])
+    )
 
     detail_text = clean_text(soup.get_text("\n", strip=True))[:8000]
     loaded = bool(pairs or lots or documents)
@@ -410,6 +414,7 @@ def parse_detail(html: str, url: str, base_url: str) -> DetailData:
         published=published,
         delivery_place=delivery_place,
         okrb=okrb,
+        contact=contact,
         lots=lots,
         documents=documents,
         detail_text=detail_text,
@@ -430,6 +435,7 @@ def merge_detail(tender: Tender, detail: DetailData) -> Tender:
         "published",
         "delivery_place",
         "okrb",
+        "contact",
     ):
         value = getattr(detail, attribute)
         if value:
