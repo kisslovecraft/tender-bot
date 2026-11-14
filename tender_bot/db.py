@@ -278,6 +278,29 @@ class Database:
         ).fetchall()
         return {row["external_id"] for row in rows}
 
+    def analyzed_tenders(
+        self,
+        source: str | None = None,
+    ) -> list[Tender]:
+        """Return every tender that has a successful analysis (any score).
+
+        Unlike ``suitable_tenders`` there is no ``ai_score`` threshold — used to
+        include low-scoring railway tenders in the report/digest so they still
+        reach the railway topic regardless of the AI verdict.
+        """
+        query = (
+            "SELECT * FROM tenders "
+            "WHERE analyzed_at IS NOT NULL "
+            "AND (ai_error IS NULL OR ai_error = '')"
+        )
+        params: list[object] = []
+        if source:
+            query += " AND source = ?"
+            params.append(source)
+        query += " ORDER BY deadline, ai_score DESC"
+        rows = self.conn.execute(query, params).fetchall()
+        return [self._row_to_tender(row) for row in rows]
+
     def suitable_tenders(
         self,
         min_score: int,
