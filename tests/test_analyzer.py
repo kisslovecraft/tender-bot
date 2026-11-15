@@ -11,6 +11,7 @@ from tender_bot.ai.analyzer import (
     _is_non_profile_service,
     _is_passenger_transport,
     _is_railway,
+    _is_railway_material_supply,
     _region_status,
     apply_guardrails,
     compute_criteria_hash,
@@ -191,6 +192,54 @@ def test_is_railway_detects_crane_and_subcrane_track_work():
     )
     assert _is_railway(make_tender(title="Устройство крановых путей"))
     assert not _is_railway(make_tender(title="Ремонт автомобильной дороги"))
+
+
+def test_is_railway_material_supply_detects_pure_supply():
+    assert _is_railway_material_supply(
+        make_tender(
+            title=(
+                "Закупка комплекта настила из железобетонных плит "
+                "железнодорожного переезда"
+            )
+        )
+    )
+    assert _is_railway_material_supply(make_tender(title="Поставка шпал и рельсов"))
+    assert _is_railway_material_supply(
+        make_tender(title="Поставка рельсов для ремонта пути")
+    )
+    assert _is_railway_material_supply(
+        make_tender(title="Закупка запчастей подвижного состава")
+    )
+
+
+def test_is_railway_material_supply_keeps_work_tenders():
+    assert not _is_railway_material_supply(
+        make_tender(title="Замена шпал и ремонт пути")
+    )
+    assert not _is_railway_material_supply(
+        make_tender(title="Закупка работ по ремонту кранового пути козлового крана")
+    )
+    assert not _is_railway_material_supply(
+        make_tender(title="Рихтовка железнодорожного пути")
+    )
+    assert not _is_railway_material_supply(
+        make_tender(title="Поставка песка строительного")
+    )
+
+
+def test_guardrails_cap_railway_material_supply():
+    tender = make_tender(
+        title=(
+            "Закупка комплекта настила из железобетонных плит "
+            "железнодорожного переезда"
+        ),
+        region="Могилевская область",
+        delivery_place="г. Могилев",
+    )
+    result = apply_guardrails(tender, make_analysis(score=8, reason="ЖД-работы"))
+    assert result.score == 2
+    assert result.relevant is False
+    assert "ЖД-материалы" in result.reason
 
 
 def test_is_railway_ignores_address_and_station_delivery():
@@ -410,6 +459,73 @@ def test_guardrails_cap_non_profile_service():
     assert "услуга вне профиля" in result.reason
 
 
+def test_guardrails_cap_medical_equipment_service():
+    tender = make_tender(
+        title="Ремонт и замена оборудования",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+        lots=[
+            {
+                "Предмет закупки": "лампа люминесцентная18Вт",
+                "Количество, Предельная стоимость": (
+                    "25 штук(шт.), 178.00 BYN Место поставки: г. Витебск"
+                ),
+            }
+        ],
+        detail_text="Ремонт и обслуживание медицинской техники",
+    )
+    result = apply_guardrails(
+        tender,
+        make_analysis(score=10, reason="медицинское оборудование"),
+    )
+    assert result.score == 2
+    assert result.relevant is False
+    assert "не профиль" in result.reason
+
+
+def test_guardrails_cap_building_materials_supply_without_works():
+    tender = make_tender(
+        title="Строительный материалы",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+        lots=[
+            {"Предмет закупки": "Тумба с умывальником Axus Кира 60 или аналог"},
+            {"Предмет закупки": "Краска ВД-АК фасадная для наружных работ"},
+        ],
+    )
+    result = apply_guardrails(
+        tender,
+        make_analysis(score=10, reason="поставка сантехники и красок"),
+    )
+    assert result.score == 2
+    assert result.relevant is False
+    assert "не профиль" in result.reason
+
+
+def test_guardrails_keep_haulage_of_building_materials():
+    tender = make_tender(
+        title="Перевозка строительных материалов",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+        lots=[{"Предмет закупки": "щебень гранитный с доставкой"}],
+    )
+    result = apply_guardrails(tender, make_analysis(score=8))
+    assert result.score == 8
+    assert result.relevant is True
+
+
+def test_guardrails_keep_repair_work_with_material_lots():
+    tender = make_tender(
+        title="Ремонт кровли",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+        lots=[{"Предмет закупки": "штукатурка и краска по объекту"}],
+    )
+    result = apply_guardrails(tender, make_analysis(score=8))
+    assert result.score == 8
+    assert result.relevant is True
+
+
 def test_guardrails_do_not_raise_non_profile_railway_service():
     tender = make_tender(
         title="Технический надзор за ремонтом железнодорожного пути",
@@ -447,7 +563,7 @@ def test_guardrails_cap_unknown_geography_to_six():
 
 def test_guardrails_do_not_cap_railway_outside_vitebsk():
     tender = make_tender(
-        title="Закупка настила из железобетонных плит железнодорожного переезда",
+        title="Ремонт железнодорожного пути",
         region="Могилевская область",
         delivery_place="г. Могилев",
     )
@@ -537,7 +653,7 @@ def test_guardrails_ignore_model_geography_error_in_reason():
 
 def test_guardrails_raise_railway_penalized_only_by_geography():
     tender = make_tender(
-        title="Закупка настила из железобетонных плит железнодорожного переезда",
+        title="Замена шпал на железнодорожном пути",
         region="Могилевская область",
         delivery_place="г. Могилев",
     )

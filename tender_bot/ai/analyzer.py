@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 # Bump this whenever the deterministic guardrails below change. Analyses store
 # the version so the service can re-evaluate tenders automatically after a fix.
-GUARDRAILS_VERSION = "3"
+GUARDRAILS_VERSION = "5"
 
 OTHER_REGION_MARKERS = (
     "минск",
@@ -32,6 +32,9 @@ RAILWAY_STRONG_PATTERNS = (
     re.compile(r"(?<![а-яa-z])верхнего строения(?![а-яa-z])"),
     re.compile(r"(?<![а-яa-z])рихтовк"),
     re.compile(r"(?:под)?кранов(?:о(?:го|й|ых)|ых|ый|ой|ые) пут(?:и|ей|ь)"),
+    re.compile(r"подвижн(?:ого|ой|ый|ые|ых) состав"),
+    re.compile(r"(?<![а-яa-z])автосцепк"),
+    re.compile(r"колесн(?:ая|ой|ые|ых) пар"),
 )
 NON_RAILWAY_RAIL_MARKERS = (
     "интерактивн",
@@ -51,6 +54,47 @@ RAILWAY_CONTEXT_KEYWORDS = (
 )
 RAILWAY_GENERIC = "железнодорож"
 RAILWAY_TOKEN = re.compile(r"(?<![а-яa-z])жд(?![а-яa-z])")
+# Признаки чистой поставки ЖД-материалов/запчастей без выполняемой работы.
+RAILWAY_SUPPLY_MARKERS = (
+    "поставк",
+    "закупк",
+    "приобретен",
+    "продаж",
+)
+RAILWAY_MATERIAL_MARKERS = (
+    "настил",
+    "плит",
+    "шпал",
+    "рельс",
+    "балласт",
+    "автосцепк",
+    "колес",
+    "колёс",
+    "шестерн",
+    "запчаст",
+    "материал",
+    "комплект",
+    "издели",
+)
+RAILWAY_WORK_MARKERS = (
+    "ремонт",
+    "замен",
+    "укладк",
+    "монтаж",
+    "установк",
+    "строительств",
+    "рихтовк",
+    "устранен",
+    "ликвидац",
+    "устройств",
+    "работ",
+    "сварк",
+    "наплавк",
+    "содержан",
+    "обслуживан",
+    "реконструкц",
+    "капитальн",
+)
 _EQUIPMENT_WORDS = (
     r"(?:авто)?погрузчик",
     r"экскаватор",
@@ -136,6 +180,70 @@ CARGO_MARKERS = (
     "оборудован",
     "товар",
 )
+# Детерминированный кап для очевидных НЕ-профильных поставок/услуг, которые
+# маленькая 7B-модель иногда путает с нашими работами (ремонт помещений
+# медучреждений и т.п.). Проверки идут по полному тексту (title + procedure +
+# лоты + detail_text + категория ИИ), поэтому фразы намеренно конкретные —
+# чтобы не срезать ремонт зданий или стройматериалы для наших работ.
+_MEDICAL_TECH_MARKERS = (
+    "ремонт и обслуживание медицинской техники",
+    "обслуживание медицинской техники",
+    "ремонт медицинской техники",
+    "медицинской техники",
+    "медтехник",
+    "медицинского оборудования",
+    "медицинское оборудование",
+    "оборудование для медицинск",
+    "лампа люминесцентная",
+)
+_MEDICAL_TECH_STRONG = (
+    "медицинск",
+    "медтехник",
+)
+_SUPPLY_OF_BUILDING_MATERIALS = (
+    "сантехн",
+    "умывальн",
+    "смесител",
+    "рулонные материалы",
+    "строительные материалы",
+    "строительных материалов",
+    "краск",
+    "плитк",
+    "линолеум",
+    "светильник",
+    "люстр",
+    "мебел",
+    "шкаф",
+)
+# Сыпучие и ЖБИ — наоборот, наш профиль: мы доставляем их своей техникой.
+_PROFILE_LOOSE_MATERIALS = (
+    "песок",
+    "песк",
+    "щеб",
+    "грави",
+    "пгс",
+    "грунт",
+    "керамзит",
+    "отсев",
+    "жби",
+    "железобетон",
+)
+_SUPPLY_WORK_WORDS = (
+    "ремонт",
+    "монтаж",
+    "строительств",
+    "замен",
+    "установк",
+    "устройств",
+    "доставк",
+    "перевозк",
+    "изготовлен",
+    "выполнение работ",
+    "производство работ",
+    "строительные работы",
+    "ремонтные работы",
+    "работы по",
+)
 # TEMPORARY: the 7B model phrases mismatches inconsistently. This list is a
 # stop-gap until the labeled goldset baseline is evaluated; revisit it then.
 # Do not extend it without evidence from the goldset.
@@ -211,6 +319,29 @@ def _is_railway(tender: Tender) -> bool:
     return has_context and has_railway_word
 
 
+def _is_railway_material_supply(tender: Tender) -> bool:
+    """Detect pure supply of railway materials/parts, without performed works.
+
+    We repair tracks and buy rails, sleepers or crossing decks ourselves when
+    a job needs them; we do not trade those materials. A title such as
+    «Закупка комплекта настила из железобетонных плит» is therefore not our
+    profile even though it mentions railway context.
+    """
+    if not _is_railway(tender):
+        return False
+    title = normalize_text(tender.title)
+    if not any(marker in title for marker in RAILWAY_SUPPLY_MARKERS):
+        return False
+    if not any(marker in title for marker in RAILWAY_MATERIAL_MARKERS):
+        return False
+    # «Поставка рельсов для ремонта пути» is still supply: the repair is the
+    # buyer's purpose, not our scope. Only a work word before «для» counts.
+    head = title.split(" для ", 1)[0]
+    if any(marker in head for marker in RAILWAY_WORK_MARKERS):
+        return False
+    return True
+
+
 def _subject_text(tender: Tender) -> str:
     """Join the tender title, procedure and lot subjects.
 
@@ -267,6 +398,74 @@ def _is_passenger_transport(tender: Tender) -> bool:
     )
 
 
+def _full_text(tender: Tender) -> str:
+    """Title + procedure + lot values + detail text (lowercased)."""
+    parts = [tender.title, tender.procedure, tender.detail_text]
+    for lot in tender.lots:
+        for value in lot.values():
+            if value:
+                parts.append(str(value))
+    return normalize_text(" ".join(parts))
+
+
+def _is_medical_equipment(tender: Tender, category: str = "") -> bool:
+    """Deterministic cap: repair/service/supply of medical equipment.
+
+    A tiny 7B model sometimes scores tender like 'ремонт медицинской техники'
+    or 'лампа люминесцентная для медучреждения' as 10/10, confusing an
+    equipment supplier with our works. These are clearly not our profile.
+    """
+    full = _full_text(tender)
+    if not full:
+        return False
+    if any(marker in full for marker in _MEDICAL_TECH_MARKERS):
+        return True
+    # «медицинск» встречается в ремонте зданий медучреждений (наша работа);
+    # реагируем только когда рядом явная техника/оборудование.
+    if any(marker in full for marker in _MEDICAL_TECH_STRONG) and any(
+        word in full for word in ("оборудован", "оборудование")
+    ):
+        return True
+    return False
+
+
+def _is_building_materials_supply(tender: Tender, category: str = "") -> bool:
+    """Deterministic cap: supply of building materials/sanitary ware without works.
+
+    We are a contractor, not a shop: supplying tiles, sanitary ware, lamps,
+    paints or furniture without doing any work is not our profile. Only the
+    procurement subject of each lot is checked (address and deadline fields
+    contain boilerplate like 'Место выполнения работ' that would mask supply).
+    """
+    # Проверяем по лотам, но только поле «Предмет закупки» (без шаблонного
+    # адреса/срока), и отбрасываем если в предмете есть слова работ/транспорта.
+    lot_subjects = []
+    for lot in tender.lots:
+        subj = lot.get("Предмет закупки")
+        if subj:
+            lot_subjects.append(str(subj))
+    subjects = " ".join(lot_subjects).lower()
+    title_cat = " ".join(filter(None, [tender.title, category])).lower()
+    # Песок, щебень, гравий, ПГС, грунт, керамзит, отсев и ЖБИ мы доставляем
+    # своей техникой — это профиль, а не «магазин».
+    if any(
+        marker in f"{subjects} {title_cat}"
+        for marker in _PROFILE_LOOSE_MATERIALS
+    ):
+        return False
+    if any(marker in subjects for marker in _SUPPLY_OF_BUILDING_MATERIALS):
+        if not any(
+            word in f"{tender.title or ''} {subjects}".lower()
+            for word in _SUPPLY_WORK_WORDS
+        ):
+            return True
+    # Fallback по названию + категории ИИ (без типовых лот-шаблонов).
+    if any(marker in title_cat for marker in _SUPPLY_OF_BUILDING_MATERIALS):
+        if not any(word in title_cat for word in _SUPPLY_WORK_WORDS):
+            return True
+    return False
+
+
 def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
     """Enforce hard company rules that a small local model may ignore.
 
@@ -282,7 +481,28 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
     non_profile = _is_non_profile_service(tender)
     passenger = _is_passenger_transport(tender)
     equipment = _is_equipment_purchase(tender)
-    hard_capped = non_profile or passenger or equipment
+    medical = _is_medical_equipment(tender, analysis.category)
+    supply = _is_building_materials_supply(tender, analysis.category)
+    railway_supply = _is_railway_material_supply(tender)
+    hard_capped = (
+        non_profile or passenger or equipment or medical or supply or railway_supply
+    )
+
+    if medical or supply or railway_supply:
+        # Очевидные поставки медтехники/стройматериалов-сантехники/ЖД-материалов
+        # без работ — это не наш профиль (мы подрядчик, не магазин). Модель может
+        # давать по ним 10: жёстко режем, но не до нуля, чтобы причина осталась
+        # видна.
+        if score > 2:
+            score = 2
+            relevant = False
+            if medical:
+                note = "медицинская техника — не профиль"
+            elif railway_supply:
+                note = "ЖД-материалы/запчасти без работ — не профиль"
+            else:
+                note = "поставка стройматериалов/сантехники без работ — не профиль"
+            notes.append(note)
 
     if not railway and region == "other" and score > 5:
         score = 5
