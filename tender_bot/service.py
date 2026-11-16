@@ -9,7 +9,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .ai.analyzer import GUARDRAILS_VERSION, TenderAnalyzer, prefilter
-from .ai.ollama import OllamaClient, OllamaError, OllamaLifecycle, wait_for_ollama
+from .ai.errors import LocalAIError
+from .ai.local import create_client, create_lifecycle, wait_for_llm
 from .config import Config
 from .db import Database
 from .digest import (
@@ -161,8 +162,8 @@ class TenderBotService:
                 log.error("icetrade: источник отключен из-за ошибки инициализации: %s", exc)
         else:
             self.ice = None
-        self.ollama = OllamaClient(config)
-        self.ollama_lifecycle = OllamaLifecycle(config)
+        self.llm = create_client(config)
+        self.llm_lifecycle = create_lifecycle(config)
         self.notifier = (
             TelegramNotifier(config.telegram_bot_token, config.telegram_chat_id)
             if config.telegram_enabled
@@ -184,12 +185,18 @@ class TenderBotService:
             "с высоким баллом {high_score}, отправлено {notified}".format(**stats)
         )
 
+        lifecycle = getattr(self, "llm_lifecycle", None)
         try:
-            self.ollama.check_model()
-            print(f"Ollama: OK, модель {self.config.ollama_model}")
-        except OllamaError as exc:
-            print(f"Ollama: ОШИБКА — {exc}")
+            if lifecycle is not None:
+                lifecycle.ensure_running(self.llm)
+            self.llm.check_model()
+            print(f"ИИ: OK, бэкенд {self.config.ai_backend}, модель {self.config.ai_model_name}")
+        except LocalAIError as exc:
+            print(f"ИИ: ОШИБКА — {exc}")
             ok = False
+        finally:
+            if lifecycle is not None:
+                lifecycle.stop()
 
         try:
             access = self.source.check_access()
@@ -467,9 +474,9 @@ class TenderBotService:
             self._alert_cycle_exception(exc)
             raise
         finally:
-            # Stop only the Ollama process this cycle started. A server that
+            # Stop only the local LLM process this cycle started. A server that
             # was already running belongs to the user and stays untouched.
-            lifecycle = getattr(self, "ollama_lifecycle", None)
+            lifecycle = getattr(self, "llm_lifecycle", None)
             if lifecycle is not None:
                 lifecycle.stop()
 
@@ -494,26 +501,26 @@ class TenderBotService:
         self.db.init()
         started = time.monotonic()
         try:
-            lifecycle = getattr(self, "ollama_lifecycle", None)
+            lifecycle = getattr(self, "llm_lifecycle", None)
             if lifecycle is not None:
-                lifecycle.ensure_running(self.ollama)
-            wait_for_ollama(
-                self.ollama,
-                timeout=self.config.ollama_wait_seconds,
-                interval=self.config.ollama_wait_interval,
+                lifecycle.ensure_running(self.llm)
+            wait_for_llm(
+                self.llm,
+                timeout=self.config.ai_wait_seconds,
+                interval=self.config.ai_wait_interval,
             )
-        except OllamaError as exc:
+        except LocalAIError as exc:
             self.health.alert_once(
-                "ollama", "❌ <b>Ollama недоступна</b>\n"
+                "llm", "❌ <b>Локальная модель недоступна</b>\n"
                 f"<code>{html.escape(str(exc)[:1000])}</code>\n"
                 "Прогон без предфильтра не выполнен."
             )
             raise
-        self.health.resolve("ollama")
+        self.health.resolve("llm")
 
         if self.analyzer is None:
             self.analyzer = TenderAnalyzer(
-                self.ollama, self.config, self.config.criteria_text
+                self.llm, self.config, self.config.criteria_text
             )
         min_score = self.config.ai_min_score
 
@@ -530,7 +537,7 @@ class TenderBotService:
         log.info(
             "Прогон без предфильтра: %d тендеров, модель %s, порог ИИ %d",
             len(rows),
-            self.config.ollama_model,
+            self.config.ai_model_name,
             min_score,
         )
         for idx, row in enumerate(rows, 1):
@@ -618,7 +625,7 @@ class TenderBotService:
     def _alert_cycle_exception(self, exc: Exception) -> None:
         try:
             self.db.init()
-            if isinstance(exc, OllamaError) and self.db.get_state("alert:ollama"):
+            if isinstance(exc, LocalAIError) and self.db.get_state("alert:llm"):
                 self.health.write_status(self.config.data_dir / "status.json")
                 return
             message = f"{type(exc).__name__}: {exc}"
@@ -644,32 +651,32 @@ class TenderBotService:
         self.db.init()
         self.health.check_heartbeat()
         try:
-            lifecycle = getattr(self, "ollama_lifecycle", None)
+            lifecycle = getattr(self, "llm_lifecycle", None)
             if lifecycle is not None:
-                lifecycle.ensure_running(self.ollama)
-            wait_for_ollama(
-                self.ollama,
-                timeout=self.config.ollama_wait_seconds,
-                interval=self.config.ollama_wait_interval,
+                lifecycle.ensure_running(self.llm)
+            wait_for_llm(
+                self.llm,
+                timeout=self.config.ai_wait_seconds,
+                interval=self.config.ai_wait_interval,
             )
-        except OllamaError as exc:
+        except LocalAIError as exc:
             self.health.alert_once(
-                "ollama",
-                "❌ <b>Ollama недоступна</b>\n"
+                "llm",
+                "❌ <b>Локальная модель недоступна</b>\n"
                 f"<code>{html.escape(str(exc)[:1000])}</code>\n"
                 "Цикл остановлен, анализ ИИ не выполнялся.",
             )
             raise
-        self.health.resolve("ollama")
+        self.health.resolve("llm")
 
-        self.analyzer = TenderAnalyzer(self.ollama, self.config, self.config.criteria_text)
+        self.analyzer = TenderAnalyzer(self.llm, self.config, self.config.criteria_text)
 
         today = date.today()
         date_from = today - timedelta(days=self.config.lookback_days)
         stats = RunStats(
             date_from=date_from.strftime("%d.%m.%Y"),
             date_to=today.strftime("%d.%m.%Y"),
-            model=self.config.ollama_model,
+            model=self.config.ai_model_name,
         )
         log.info("Запуск сбора: %s — %s", stats.date_from, stats.date_to)
 
@@ -811,7 +818,7 @@ class TenderBotService:
                 tender.external_id,
                 criteria_hash=criteria_hash,
                 guardrails_version=GUARDRAILS_VERSION,
-                model=self.config.ollama_model,
+                model=self.config.ai_model_name,
             ):
                 continue
             is_new_tender = tender.external_id in new_ids
@@ -1042,6 +1049,6 @@ class TenderBotService:
         ice = getattr(self, "ice", None)
         if ice is not None:
             ice.close()
-        self.ollama.close()
+        self.llm.close()
         if self.notifier is not None:
             self.notifier.close()

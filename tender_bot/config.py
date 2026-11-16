@@ -35,6 +35,12 @@ def _list(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in value.split(",") if part.strip())
 
 
+def _words(value: str | None) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(part for part in value.split() if part)
+
+
 def _path(value: str | None, default: Path) -> Path:
     if not value:
         return default
@@ -66,6 +72,18 @@ class Config:
     ollama_autostart: bool
     ollama_stop_after_run: bool
     ollama_executable: str
+    ai_backend: str
+    llamacpp_url: str
+    llamacpp_model_path: str
+    llamacpp_executable: str
+    llamacpp_gpu_layers: int
+    llamacpp_autostart: bool
+    llamacpp_stop_after_run: bool
+    llamacpp_wait_seconds: float
+    llamacpp_wait_interval: float
+    llamacpp_backend_path: str
+    llamacpp_reasoning: str
+    llamacpp_extra_args: tuple[str, ...]
     ai_min_score: int
     ai_num_ctx: int
     ai_num_predict: int
@@ -142,6 +160,31 @@ class Config:
             ollama_autostart=_bool(os.getenv("OLLAMA_AUTOSTART"), True),
             ollama_stop_after_run=_bool(os.getenv("OLLAMA_STOP_AFTER_RUN"), True),
             ollama_executable=os.getenv("OLLAMA_EXECUTABLE", "ollama").strip() or "ollama",
+            ai_backend=os.getenv("AI_BACKEND", "ollama").strip().lower() or "ollama",
+            llamacpp_url=os.getenv(
+                "LLAMACPP_URL", "http://127.0.0.1:8080"
+            ).rstrip("/"),
+            llamacpp_model_path=os.getenv("LLAMACPP_MODEL_PATH", "").strip(),
+            llamacpp_executable=(
+                os.getenv("LLAMACPP_EXECUTABLE", "llama-server").strip()
+                or "llama-server"
+            ),
+            llamacpp_gpu_layers=_int(os.getenv("LLAMACPP_GPU_LAYERS"), 99),
+            llamacpp_autostart=_bool(os.getenv("LLAMACPP_AUTOSTART"), True),
+            llamacpp_stop_after_run=_bool(
+                os.getenv("LLAMACPP_STOP_AFTER_RUN"), True
+            ),
+            llamacpp_wait_seconds=_float(
+                os.getenv("LLAMACPP_WAIT_SECONDS"), 180.0
+            ),
+            llamacpp_wait_interval=_float(
+                os.getenv("LLAMACPP_WAIT_INTERVAL_SECONDS"), 2.0
+            ),
+            llamacpp_backend_path=os.getenv("LLAMACPP_BACKEND_PATH", "").strip(),
+            llamacpp_reasoning=(
+                os.getenv("LLAMACPP_REASONING", "off").strip().lower() or "off"
+            ),
+            llamacpp_extra_args=_words(os.getenv("LLAMACPP_EXTRA_ARGS")),
             ai_min_score=_int(os.getenv("AI_MIN_SCORE"), 6),
             ai_num_ctx=_int(os.getenv("AI_NUM_CTX"), 8192),
             ai_num_predict=_int(os.getenv("AI_NUM_PREDICT"), 400),
@@ -231,6 +274,28 @@ class Config:
             raise ValueError("OLLAMA_WAIT_INTERVAL_SECONDS должен быть > 0")
         if not self.ollama_executable:
             raise ValueError("OLLAMA_EXECUTABLE не должен быть пустым")
+        if self.ai_backend not in {"llamacpp", "ollama"}:
+            raise ValueError(
+                "AI_BACKEND должен быть llamacpp или ollama; "
+                f"получено: {self.ai_backend!r}"
+            )
+        if self.llamacpp_reasoning not in {"off", "on", "auto"}:
+            raise ValueError(
+                "LLAMACPP_REASONING должен быть off, on или auto; "
+                f"получено: {self.llamacpp_reasoning!r}"
+            )
+        if self.llamacpp_gpu_layers < 0:
+            raise ValueError("LLAMACPP_GPU_LAYERS должен быть >= 0")
+        if self.llamacpp_wait_seconds < 0:
+            raise ValueError("LLAMACPP_WAIT_SECONDS должен быть >= 0")
+        if self.llamacpp_wait_interval <= 0:
+            raise ValueError("LLAMACPP_WAIT_INTERVAL_SECONDS должен быть > 0")
+        if self.ai_backend == "llamacpp" and self.llamacpp_autostart:
+            if not self.llamacpp_model_path:
+                raise ValueError(
+                    "AI_BACKEND=llamacpp и LLAMACPP_AUTOSTART=true, но "
+                    "LLAMACPP_MODEL_PATH не задан"
+                )
         if self.heartbeat_stale_hours < 1:
             raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
         if not 0 <= self.ai_error_alert_rate <= 1:
@@ -245,3 +310,22 @@ class Config:
     @property
     def criteria_text(self) -> str:
         return self.criteria_path.read_text(encoding="utf-8").strip()
+
+    @property
+    def ai_model_name(self) -> str:
+        """Human-readable model name for reports and DB rows."""
+        if self.ai_backend == "llamacpp":
+            return Path(self.llamacpp_model_path).name or "llama.cpp"
+        return self.ollama_model
+
+    @property
+    def ai_wait_seconds(self) -> float:
+        if self.ai_backend == "llamacpp":
+            return self.llamacpp_wait_seconds
+        return self.ollama_wait_seconds
+
+    @property
+    def ai_wait_interval(self) -> float:
+        if self.ai_backend == "llamacpp":
+            return self.llamacpp_wait_interval
+        return self.ollama_wait_interval

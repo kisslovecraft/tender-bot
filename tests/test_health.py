@@ -292,13 +292,13 @@ def test_run_once_wrapper_alerts_on_exception(config, db):
     assert (config.data_dir / "status.json").exists()
 
 
-def test_ollama_alert_is_sent_once_without_duplicate_cycle_alert(config, db):
+def test_llm_alert_is_sent_once_without_duplicate_cycle_alert(config, db):
     notifier = FakeNotifier()
     service = TenderBotService.__new__(TenderBotService)
     service.config = config
     service.db = db
     service.health = make_health(config, db, notifier)
-    service.ollama = FailingOllama()
+    service.llm = FailingOllama()
 
     with pytest.raises(OllamaError):
         service.run_once()
@@ -306,6 +306,6 @@ def test_ollama_alert_is_sent_once_without_duplicate_cycle_alert(config, db):
         service.run_once()
 
     assert len(notifier.messages) == 1
-    assert "Ollama" in notifier.messages[0]
-    assert db.get_state("alert:ollama")
+    assert "Локальная модель" in notifier.messages[0]
+    assert db.get_state("alert:llm")
     assert db.get_state("alert:cycle_exception") is None

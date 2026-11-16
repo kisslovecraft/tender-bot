@@ -1,0 +1,410 @@
+{
+  "description": "Реальные тендеры из рабочей БД для сравнения локальных LLM. target — эталонная оценка по criteria.txt, min/max — допустимый коридор. relevant = target >= 6 (порог ленты).",
+  "version": 1,
+  "cases": [
+    {
+      "id": "auc0003836978",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 8,
+      "min": 7,
+      "max": 8,
+      "relevant": true,
+      "note": "Ремонт кранового пути козлового крана, Орша (Витебская обл.) — ЖД-работа."
+    },
+    {
+      "id": "auc0003830053",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 8,
+      "min": 7,
+      "max": 8,
+      "relevant": true,
+      "note": "Ремонт подкрановых путей, Новополоцк — ЖД-работа, регион не важен."
+    },
+    {
+      "id": "auc0003838172",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 8,
+      "min": 7,
+      "max": 9,
+      "relevant": true,
+      "note": "Щебень с доставкой на объект в Миорах — сыпучие своим самосвалом."
+    },
+    {
+      "id": "auc0003837416",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 7,
+      "min": 6,
+      "max": 8,
+      "relevant": true,
+      "note": "Текущий ремонт кровли театра, Витебск — общестроительные работы."
+    },
+    {
+      "id": "auc0003832654",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 7,
+      "min": 6,
+      "max": 8,
+      "relevant": true,
+      "note": "Текущий ремонт помещений (электромонтаж, общестрой, сантехника), Барань — работы, не поставка."
+    },
+    {
+      "id": "auc0003833957",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 7,
+      "min": 6,
+      "max": 9,
+      "relevant": true,
+      "note": "Замена двутавровой балки и рихтовка пути, Бобруйск — ЖД-работа, регион не важен."
+    },
+    {
+      "id": "auc0003839059",
+      "source": "goszakupki",
+      "group": "profile_work",
+      "target": 8,
+      "min": 7,
+      "max": 9,
+      "relevant": true,
+      "note": "Устройство железобетонных площадок, Оршанский район — строительно-монтажные работы."
+    },
+    {
+      "id": "auc0003835012",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 3,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Ремонт асфальтобетонного покрытия, Витебск — нужен асфальтоукладчик, которого у нас нет (criteria.txt п.103), поэтому 2–5, несмотря на географию."
+    },
+    {
+      "id": "auc0003824977",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 3,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Устройство асфальтобетонного покрытия, Глубокое — нужен асфальтоукладчик, которого у нас нет (criteria.txt п.103), поэтому 2–5, несмотря на Витебскую область."
+    },
+    {
+      "id": "ice1407730",
+      "source": "icetrade",
+      "group": "profile_work",
+      "target": 8,
+      "min": 7,
+      "max": 8,
+      "relevant": true,
+      "note": "Дубль ремонта кранового пути на icetrade — проверка второго источника."
+    },
+
+    {
+      "id": "ice1407387",
+      "source": "icetrade",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Аренда самосвалов с экипажем, Минск — профильная техника, но не Витебская область."
+    },
+    {
+      "id": "ice1407278",
+      "source": "icetrade",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Аренда самосвала 20–30 т с экипажем, Могилёвская область — не Витебск."
+    },
+    {
+      "id": "auc0003824492",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Перевозка щебня самосвалами, Брест/Минская область — не Витебск."
+    },
+    {
+      "id": "auc0003827806",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "ЖБИ-панели, Могилёв — ЖБИ наш профиль, но география не Витебская."
+    },
+    {
+      "id": "auc0003823036",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Электромонтажные работы, Брестская область — профиль работ, но не Витебск."
+    },
+    {
+      "id": "auc0003826753",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Электромонтаж и КИПиА, Минск — профиль работ, но не Витебск."
+    },
+    {
+      "id": "auc0003826120",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Ремонт асфальтобетонных и плиточных покрытий, Минск — не Витебск."
+    },
+    {
+      "id": "auc0003824656",
+      "source": "goszakupki",
+      "group": "wrong_region",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "Перевозка древесины лесовозом с гидроманипулятором, Минская область — не Витебск."
+    },
+
+    {
+      "id": "auc0003836117",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Медтехника/лампы для мед университета — не профиль."
+    },
+    {
+      "id": "auc0003836541",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Стройматериалы/сантехника без работ — мы подрядчик, не магазин."
+    },
+    {
+      "id": "auc0003824308",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Поставка настила ЖД-переезда — ЖД-материалы без работ."
+    },
+    {
+      "id": "auc0003836047",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 0,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Зацепы для шпалерных систем — ложное срабатывание на «шпал»."
+    },
+    {
+      "id": "auc0003832992",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Приём деревянных шпал как отходов — услуга утилизации, не ЖД-работа."
+    },
+    {
+      "id": "auc0003824843",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Диафрагма для производства ЖБ-шпал — поставка оснастки, не работа."
+    },
+    {
+      "id": "auc0003826467",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Электромонтажные материалы, Минская область — поставка без работ."
+    },
+    {
+      "id": "auc0003822932",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Покупка прицепа для мини-экскаватора, Гомель — не аренда с экипажем."
+    },
+    {
+      "id": "auc0003833407",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Гидробак для манипулятора — запчасть, не услуга."
+    },
+    {
+      "id": "auc0003828545",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 0,
+      "min": 0,
+      "max": 2,
+      "relevant": false,
+      "note": "Моноблок с клавиатурой и «манипулятором мышь» — ложное срабатывание."
+    },
+    {
+      "id": "auc0003823060",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Покупка автомобиля-сортиментовоза с гидроманипулятором — не аренда."
+    },
+    {
+      "id": "auc0003820759",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Ремонт крана-манипулятора — ремонт техники, не аренда."
+    },
+    {
+      "id": "auc0003833084",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Технический надзор — услуга вне профиля."
+    },
+    {
+      "id": "ice1408530",
+      "source": "icetrade",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Перевозка пассажиров Речица — Гомель — пассажирские перевозки."
+    },
+
+    {
+      "id": "auc0003840650",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 2,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Асфальтобетонная смесь, Гомель — материал не нашего профиля."
+    },
+    {
+      "id": "auc0003839754",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 2,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Асфальтобетонная смесь, Витебск — география подходит, но это не наш товар."
+    },
+    {
+      "id": "auc0003831011",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 2,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Бетонная смесь, Минск — поставка бетона, не наша работа."
+    },
+    {
+      "id": "auc0003821953",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 2,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Краска для ремонта заборов, Гомель — поставка стройматериала."
+    },
+    {
+      "id": "auc0003832191",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 4,
+      "min": 0,
+      "max": 5,
+      "relevant": false,
+      "note": "ЖБИ для коровника, Минская область — ЖБИ наш профиль, но не Витебск."
+    },
+    {
+      "id": "auc0003831301",
+      "source": "goszakupki",
+      "group": "supply",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Светотехническая продукция и электромонтажные изделия — поставка."
+    },
+
+    {
+      "id": "auc0003827966",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Экологические изыскания для ЖД-проекта — не ЖД-работа."
+    },
+    {
+      "id": "auc0003830625",
+      "source": "goszakupki",
+      "group": "non_profile",
+      "target": 1,
+      "min": 0,
+      "max": 3,
+      "relevant": false,
+      "note": "Покупка туристического автобуса — не наша техника и не аренда."
+    }
+  ]
+}

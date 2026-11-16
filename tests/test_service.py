@@ -78,20 +78,20 @@ class FakeLifecycle:
         self.stopped += 1
 
 
-def test_run_once_stops_ollama_lifecycle_after_success(config):
+def test_run_once_stops_llm_lifecycle_after_success(config):
     service = TenderBotService.__new__(TenderBotService)
-    service.ollama_lifecycle = FakeLifecycle()
+    service.llm_lifecycle = FakeLifecycle()
     service._run_once = lambda **kwargs: RunStats(results=1)
 
     stats = service.run_once()
 
     assert stats.results == 1
-    assert service.ollama_lifecycle.stopped == 1
+    assert service.llm_lifecycle.stopped == 1
 
 
-def test_run_once_stops_ollama_lifecycle_after_error(config):
+def test_run_once_stops_llm_lifecycle_after_error(config):
     service = TenderBotService.__new__(TenderBotService)
-    service.ollama_lifecycle = FakeLifecycle()
+    service.llm_lifecycle = FakeLifecycle()
     service._alert_cycle_exception = lambda exc: None
 
     def fail(**kwargs):
@@ -102,7 +102,7 @@ def test_run_once_stops_ollama_lifecycle_after_error(config):
     with pytest.raises(RuntimeError, match="boom"):
         service.run_once()
 
-    assert service.ollama_lifecycle.stopped == 1
+    assert service.llm_lifecycle.stopped == 1
 
 
 def test_notify_result_sends_once_and_marks_notified(config, db):
@@ -807,8 +807,8 @@ def _repass_service(config, db, analyzer, notifier=None):
     service.analyzer = analyzer
     service.notifier = notifier
     service.health = FakeRepassHealth()
-    service.ollama_lifecycle = None
-    service.ollama = None
+    service.llm_lifecycle = None
+    service.llm = None
     return service
 
 
@@ -828,7 +828,7 @@ def test_repass_analyzes_prefilter_skips_and_reports_misses(config, db, monkeypa
                                                 reason="Ремонт кровли в профиле."))
     service = _repass_service(config, db, analyzer)
     service._send_repass_report = lambda *a, **k: None  # отчёт проверим отдельным тестом
-    monkeypatch.setattr("tender_bot.service.wait_for_ollama", lambda *a, **k: None)
+    monkeypatch.setattr("tender_bot.service.wait_for_llm", lambda *a, **k: None)
 
     analyzed, missed = service.repass_no_prefilter(alert_to_telegram=False)
 
@@ -858,7 +858,7 @@ def test_repass_skips_already_analyzed_and_empty_missed_report(config, db, monke
 
     analyzer = FakeRepassAnalyzer(make_analysis(score=9))
     service = _repass_service(config, db, analyzer)
-    monkeypatch.setattr("tender_bot.service.wait_for_ollama", lambda *a, **k: None)
+    monkeypatch.setattr("tender_bot.service.wait_for_llm", lambda *a, **k: None)
     service._send_repass_report = lambda *a, **k: None
 
     analyzed, missed = service.repass_no_prefilter(alert_to_telegram=False)

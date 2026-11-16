@@ -20,12 +20,12 @@ log = logging.getLogger(__name__)
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Бот мониторинга тендеров goszakupki.by с локальным анализом Ollama.",
+        description="Бот мониторинга тендеров goszakupki.by с локальным анализом LLM.",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="выполнить один цикл сбора и анализа")
     mode.add_argument("--daemon", action="store_true", help="работать постоянно по расписанию")
-    mode.add_argument("--check", action="store_true", help="проверить конфигурацию, Ollama, сайт и Telegram")
+    mode.add_argument("--check", action="store_true", help="проверить конфигурацию, локальную модель, сайт и Telegram")
     mode.add_argument("--stats", action="store_true", help="показать статистику базы данных")
     mode.add_argument("--status", action="store_true", help="показать состояние циклов и heartbeat")
     mode.add_argument("--test-telegram", action="store_true", help="отправить тестовое сообщение в Telegram")

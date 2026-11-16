@@ -133,7 +133,7 @@ class HealthMonitor:
             "⚠️ <b>Heartbeat</b>: нет успешного цикла дольше "
             f"{self.config.heartbeat_stale_hours} ч.\n"
             f"Последний успешный цикл: {last:%d.%m.%Y %H:%M} ({hours:.1f} ч назад).\n"
-            "Проверьте планировщик, Ollama и логи."
+            "Проверьте планировщик, локальную модель и логи."
         )
         if self._send(text):
             self.db.set_state(HEARTBEAT_WARNED_KEY, raw)
@@ -221,7 +221,7 @@ class HealthMonitor:
             "⚠️ <b>Много ошибок ИИ</b>\n"
             f"Ошибок: {failed} из {analyzed} ({rate * 100:.1f}%).\n"
             f"Порог: {self.config.ai_error_alert_rate * 100:.0f}%.\n"
-            "Проверьте Ollama и лог."
+            "Проверьте локальную модель и лог."
         )
         return self.alert_once("ai_errors", text)
 

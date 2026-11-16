@@ -11,12 +11,13 @@ from urllib.parse import urlsplit
 import requests
 
 from ..config import Config
+from .errors import LocalAIError
 from .prompts import OUTPUT_SCHEMA
 
 log = logging.getLogger(__name__)
 
 
-class OllamaError(RuntimeError):
+class OllamaError(LocalAIError):
     pass
 
 

@@ -605,10 +605,10 @@ def test_guardrails_do_not_cap_lower_priority_works():
     assert "несоответствие профилю" not in result.reason
 
 
-def test_guardrails_raise_uncertain_railway_works_to_six():
+def test_guardrails_raise_uncertain_railway_works_to_seven():
     # «Ремонт кранового пути» — ЖД-работа, распознанная по паттерну; модель
     # дала 5 «техника не в арсенале» без явного «не профиль». Должна подняться
-    # до 6 как «проверить вручную» (не прятаться).
+    # до 7: путевые работы — профиль по всей Беларуси.
     tender = make_tender(
         title="Закупка работ по ремонту кранового пути козлового крана КК-1-20",
         region="Витебская область",
@@ -622,9 +622,9 @@ def test_guardrails_raise_uncertain_railway_works_to_six():
             reason="Работы соответствуют профилю, но техника не в основном арсенале.",
         ),
     )
-    assert result.score == 6
+    assert result.score == 7
     assert result.relevant is True
-    assert "проверить вручную" in result.reason
+    assert "ЖД-работы" in result.reason
 
 
 def test_guardrails_do_not_raise_high_score_railway():
@@ -668,6 +668,53 @@ def test_guardrails_raise_railway_penalized_only_by_geography():
     assert result.score == 7
     assert result.relevant is True
     assert "ЖД-работы" in result.reason
+
+
+def test_guardrails_raise_railway_work_when_model_denies_railway():
+    # Реальный кейс auc0003833957: замена двутавровой балки и рихтовка пути,
+    # Бобруйск. Модель ошибочно решила, что это «не железнодорожные работы».
+    tender = make_tender(
+        title=(
+            "Работы по частичной замене двутавровой балки 36М в количестве "
+            "48 м.п. фрагментами (12м х 4), рихтовке пути на высоте 8м."
+        ),
+        region="Могилевская область",
+        delivery_place="г. Бобруйск",
+    )
+    result = apply_guardrails(
+        tender,
+        make_analysis(
+            score=0,
+            relevant=False,
+            reason=(
+                "Тендер не относится к нашему профилю, так как речь идет о "
+                "замене балки и рихтовке пути, а не о железнодорожных работах "
+                "в нашем понимании, и география не соответствует приоритетам."
+            ),
+        ),
+    )
+    assert result.score == 7
+    assert result.relevant is True
+    assert "ЖД-работы" in result.reason
+
+
+def test_guardrails_do_not_raise_railway_product_without_work():
+    # «Диафрагма для производства шпал» — изделие, а не путевая работа.
+    tender = make_tender(
+        title="Разделительная диафрагма для производства шпал железобетонных",
+        region="",
+        delivery_place="",
+    )
+    result = apply_guardrails(
+        tender,
+        make_analysis(
+            score=1,
+            relevant=False,
+            reason="Поставка оснастки для производства, не наши работы.",
+        ),
+    )
+    assert result.score == 1
+    assert result.relevant is False
 
 
 def test_guardrails_do_not_raise_non_railway_activity():

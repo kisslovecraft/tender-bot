@@ -71,9 +71,9 @@ echo ============================================================
 echo  Installation complete.
 echo.
 echo  Next steps:
-echo   1. Make sure Ollama is running.
-echo   2. Download the model:  ollama pull qwen2.5:7b
-echo   3. Review settings in config.env.
+echo   1. Set LLAMACPP_EXECUTABLE and LLAMACPP_MODEL_PATH in config.env.
+echo   2. Download the GGUF model (gemma-4-E4B-it-Q4_0) if needed.
+echo   3. Review other settings in config.env.
 echo   4. Run check.bat
 echo   5. Run one cycle: run_once.bat --no-telegram
 echo ============================================================

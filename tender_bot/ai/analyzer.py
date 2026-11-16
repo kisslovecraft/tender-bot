@@ -7,14 +7,14 @@ import re
 from ..config import Config
 from ..models import Analysis, Tender
 from ..textutils import contains_any, is_expired, normalize_text, now_iso
-from .ollama import OllamaClient, OllamaError
+from .errors import LocalAIError
 from .prompts import build_system_prompt, build_user_prompt
 
 log = logging.getLogger(__name__)
 
 # Bump this whenever the deterministic guardrails below change. Analyses store
 # the version so the service can re-evaluate tenders automatically after a fix.
-GUARDRAILS_VERSION = "5"
+GUARDRAILS_VERSION = "6"
 
 OTHER_REGION_MARKERS = (
     "минск",
@@ -260,16 +260,6 @@ MISMATCH_REASON_MARKERS = (
     "не относятся к профилю",
     "не относится к профилю",
     "не наша специализация",
-)
-GEOGRAPHY_PENALTY_MARKERS = (
-    "не витебск",
-    "вне витебск",
-    "могилев",
-    "могилёв",
-    "минск",
-    "гомель",
-    "гродн",
-    "брест",
 )
 
 
@@ -538,30 +528,15 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
         notes.append("причина указывает на несоответствие профилю")
 
     if railway and score <= 5 and not mismatch_capped and not hard_capped:
-        geography_penalty = any(
-            marker in reason_text for marker in GEOGRAPHY_PENALTY_MARKERS
-        )
-        not_railway = any(
-            marker in reason_text
-            for marker in (
-                "не является железнодорож",
-                "не железнодорож",
-                "не относится к железнодорож",
-            )
-        )
-        if geography_penalty and not not_railway:
+        # ЖД-работа по паттерну (путь, шпалы, рихтовка, крановый путь)
+        # рассматривается по всей Беларуси. Опираемся на признаки в тексте
+        # тендера, а не на формулировку модели: небольшие модели иногда
+        # называют «рихтовку пути» «не железнодорожными работами».
+        work_text = normalize_text(" ".join([tender.title, tender.procedure]))
+        if any(marker in work_text for marker in RAILWAY_WORK_MARKERS):
             score = 7
             relevant = True
             notes.append("ЖД-работы рассматриваются по всей Беларуси")
-
-    if railway and score == 5 and not mismatch_capped and not hard_capped:
-        # ЖД-лот, который модель оценила как 5 без явного «не профиль»:
-        # показать как «требует проверки» (6), а не прятать. Это покрывает
-        # путевые работы типа «ремонт кранового пути», «рихтовка пути»,
-        # где техника не упомянута явно.
-        score = 6
-        relevant = True
-        notes.append("ЖД-работа с неопределённостью — проверить вручную")
 
     reason = analysis.reason
     if notes:
@@ -648,8 +623,8 @@ def normalize_analysis(data: dict, model: str) -> Analysis:
 
 
 class TenderAnalyzer:
-    def __init__(self, ollama: OllamaClient, config: Config, criteria: str):
-        self.ollama = ollama
+    def __init__(self, llm, config: Config, criteria: str):
+        self.llm = llm
         self.config = config
         self.system_prompt = build_system_prompt(criteria)
         self.criteria_hash = compute_criteria_hash(criteria)
@@ -657,17 +632,17 @@ class TenderAnalyzer:
     def analyze(self, tender: Tender, include_detail: bool = True) -> Analysis:
         user_prompt = build_user_prompt(tender, include_detail=include_detail)
         try:
-            data = self.ollama.chat_json(self.system_prompt, user_prompt)
-            analysis = normalize_analysis(data, self.config.ollama_model)
+            data = self.llm.chat_json(self.system_prompt, user_prompt)
+            analysis = normalize_analysis(data, self.config.ai_model_name)
             analysis = apply_guardrails(tender, analysis)
-        except (OllamaError, ValueError, KeyError, TypeError) as exc:
+        except (LocalAIError, ValueError, KeyError, TypeError) as exc:
             log.error("Не удалось проанализировать %s: %s", tender.external_id, exc)
             analysis = Analysis(
                 score=0,
                 relevant=False,
                 category="Ошибка ИИ",
                 reason=str(exc)[:600],
-                model=self.config.ollama_model,
+                model=self.config.ai_model_name,
                 error=str(exc),
             )
         analysis.criteria_hash = self.criteria_hash
