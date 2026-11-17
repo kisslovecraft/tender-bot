@@ -422,6 +422,174 @@ def test_cleanup_removes_old_low_score_rows(db):
     assert db.get_tender("goszakupki", "fresh") is not None
 
 
+def test_merge_tender_keeps_best_fields_and_analysis(db):
+    keeper = db.upsert_tender(
+        make_tender(external_id="auc10", number="auc10", title="Ремонт")
+    )
+    keeper.title = "Ремонт из карточки"
+    keeper.detail_text = "keeper detail"
+    keeper.detail_loaded = True
+    db.save_detail(keeper)
+    db.save_analysis(
+        keeper,
+        Analysis(
+            score=7,
+            relevant=True,
+            category="Общестрой",
+            reason="keeper",
+            signals=["a"],
+            model="m",
+            criteria_hash="h",
+            guardrails_version="6",
+            analyzed_at="2026-11-16T04:00:00",
+        ),
+    )
+
+    duplicate = db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice10",
+            number="2026-10",
+            title="Ремонт",
+        )
+    )
+    duplicate.documents = [{"name": "ТЗ.pdf", "url": "https://example/1"}]
+    duplicate.detail_loaded = True
+    db.save_detail(duplicate)
+    db.save_analysis(
+        duplicate,
+        Analysis(
+            score=9,
+            relevant=True,
+            category="Лучше",
+            reason="duplicate",
+            signals=["b"],
+            model="m",
+            criteria_hash="h",
+            guardrails_version="6",
+            analyzed_at="2026-11-16T05:00:00",
+        ),
+    )
+    db.add_icetrade_card("10", "icetrade", "ice10")
+    db.conn.execute(
+        "UPDATE tenders SET notified_at = '2026-11-12T10:00:00', "
+        "first_seen_at = '2026-11-10T10:00:00', last_seen_at = '2026-11-15T10:00:00' "
+        "WHERE source = 'goszakupki' AND external_id = 'auc10'"
+    )
+    db.conn.execute(
+        "UPDATE tenders SET notified_at = '2026-11-13T10:00:00', "
+        "first_seen_at = '2026-11-11T10:00:00', last_seen_at = '2026-11-16T10:00:00' "
+        "WHERE source = 'icetrade' AND external_id = 'ice10'"
+    )
+    db.conn.commit()
+
+    assert db.merge_tender("goszakupki", "auc10", "icetrade", "ice10") is True
+    assert db.get_tender("icetrade", "ice10") is None
+    merged = db.get_tender("goszakupki", "auc10")
+    assert merged is not None
+    assert merged.title == "Ремонт из карточки"
+    assert merged.documents[0]["name"] == "ТЗ.pdf"
+    assert merged.detail_text == "keeper detail"
+    analysis = db.get_analysis("goszakupki", "auc10")
+    assert analysis is not None
+    assert analysis.score == 9
+    assert analysis.category == "Лучше"
+    assert analysis.reason == "duplicate"
+    assert analysis.signals == ["b"]
+    assert analysis.attempts == 2
+    row = db.conn.execute(
+        "SELECT notified_at, first_seen_at, last_seen_at FROM tenders "
+        "WHERE source = 'goszakupki' AND external_id = 'auc10'"
+    ).fetchone()
+    assert row["notified_at"] == "2026-11-12T10:00:00"
+    assert row["first_seen_at"] == "2026-11-10T10:00:00"
+    assert row["last_seen_at"] == "2026-11-16T10:00:00"
+
+    card = db.conn.execute(
+        "SELECT source, external_id FROM icetrade_cards WHERE card_id = '10'"
+    ).fetchone()
+    assert card["source"] == "goszakupki"
+    assert card["external_id"] == "auc10"
+
+
+def test_merge_tender_uses_duplicate_detail_when_keeper_has_none(db):
+    db.upsert_tender(
+        make_tender(external_id="auc11", number="auc11", title="Грязное название")
+    )
+    duplicate = db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice11",
+            number="2026-11",
+            title="Грязное название",
+        )
+    )
+    duplicate.title = "Точное название из карточки"
+    duplicate.customer = "Точный заказчик"
+    duplicate.price_byn = 1500.0
+    duplicate.detail_loaded = True
+    db.save_detail(duplicate)
+
+    assert db.merge_tender("goszakupki", "auc11", "icetrade", "ice11") is True
+    merged = db.get_tender("goszakupki", "auc11")
+    assert merged is not None
+    assert merged.title == "Точное название из карточки"
+    assert merged.customer == "Точный заказчик"
+    assert merged.price_byn == pytest.approx(1500.0)
+    assert merged.detail_loaded is True
+
+
+def test_merge_tender_missing_row_returns_false(db):
+    db.upsert_tender(make_tender())
+    assert db.merge_tender("goszakupki", "auc1", "icetrade", "missing") is False
+
+
+def test_find_pairs_falls_back_to_price_when_customer_differs(db):
+    from tools.dedupe_cross_source import find_pairs
+
+    db.upsert_tender(
+        make_tender(external_id="auc20", number="auc20", customer="Заказчик А")
+    )
+    db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice20",
+            number="2026-20",
+            customer="Заказчик Б",
+        )
+    )
+
+    pairs, ambiguous = find_pairs(db)
+    assert len(pairs) == 1
+    assert pairs[0][0]["external_id"] == "ice20"
+    assert pairs[0][1]["external_id"] == "auc20"
+    assert ambiguous == []
+
+
+def test_find_pairs_disambiguates_by_price(db):
+    from tools.dedupe_cross_source import find_pairs
+
+    db.upsert_tender(
+        make_tender(external_id="auc21", number="auc21", price_byn=None)
+    )
+    db.upsert_tender(
+        make_tender(external_id="auc22", number="auc22", price_byn=1000.0)
+    )
+    db.upsert_tender(
+        make_tender(
+            source="icetrade",
+            external_id="ice21",
+            number="2026-21",
+            price_byn=1000.0,
+        )
+    )
+
+    pairs, ambiguous = find_pairs(db)
+    assert len(pairs) == 1
+    assert pairs[0][1]["external_id"] == "auc22"
+    assert ambiguous == []
+
+
 def test_database_persists_after_reopen(config):
     first = Database(config.db_path)
     first.init()

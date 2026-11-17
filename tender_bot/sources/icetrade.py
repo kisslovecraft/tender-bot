@@ -2,9 +2,10 @@
 
 GET /search/auctions returns the auction list as an HTML table
 (#auctions-list). Card pages at /tenders/all/view/<id> carry the full detail
-plus a link to the goszakupki.by invite (/etrade/view/<id>) — that id lets us
-store the tender under the same key goszakupki uses (zero-padded auc…) so the
-two sources naturally deduplicate in the report.
+plus a link to the goszakupki.by invite (/request/view/<id>, /etrade/view/<id>,
+/marketing/view/<id>, /single-source/view/<id>, …) — that id lets us store the
+tender under the same key goszakupki uses (zero-padded auc…) so the two sources
+naturally deduplicate in the report.
 
 Collection uses an explicit watermark stored in ``bot_state.icetrade_watermark``.
 New cards are processed in ascending id order and each card + tender + the
@@ -78,7 +79,11 @@ _DEFAULT_FILTERS = {
 _RE_TOTAL = re.compile(r"Всего\s*[:]?\s*([\d\s]+)")
 _RE_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.S)
 _RE_ROW = re.compile(r'<tr[^>]*rel="(\d+)"[^>]*>(.*?)</tr>', re.S)
-_RE_GZ_LINK = re.compile(r'href="https://goszakupki\.by/etrade/view/(\d+)"')
+_RE_GZ_LINK = re.compile(
+    r'href="https?://(?:www\.)?goszakupki\.by/'
+    r"(request|etrade|marketing|single-source|auction|limited|"
+    r"two-stage-first|two-stage-second)/view/(\d+)"
+)
 _BLOCK_TITLE_WORDS = ("заблокирован", "verification", "доступ к странице")
 
 _request_lock = threading.Lock()
@@ -243,7 +248,8 @@ class IceTradeSource:
         price_byn = parse_price(price_txt)
 
         gz_match = _RE_GZ_LINK.search(html)
-        gz_id = gz_match.group(1) if gz_match else None
+        gz_id = gz_match.group(2) if gz_match else None
+        gz_path = gz_match.group(1) if gz_match else "etrade"
 
         region = ""
         m = re.search(r"([А-ЯЁа-яё]+ская область)", place)
@@ -254,7 +260,7 @@ class IceTradeSource:
         if gz_id:
             source = GZ_SOURCE_NAME
             external_id = f"auc{int(gz_id):010d}"
-            url = f"https://goszakupki.by/etrade/view/{gz_id}"
+            url = f"https://goszakupki.by/{gz_path}/view/{gz_id}"
         else:
             source = SOURCE_NAME
             external_id = f"ice{card_id}"

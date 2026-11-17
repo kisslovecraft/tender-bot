@@ -650,6 +650,144 @@ class Database:
             log.info("icetrade: в кэш карточек добавлено %d записей", inserted)
         self.conn.commit()
 
+    def merge_tender(
+        self,
+        keep_source: str,
+        keep_external_id: str,
+        drop_source: str,
+        drop_external_id: str,
+    ) -> bool:
+        """Merge a cross-source duplicate into ``keep`` and delete ``drop``.
+
+        The keeper is normally the goszakupki row: it owns the canonical id and
+        URL. Detail fields, documents and a better analysis are copied from the
+        duplicate when the keeper lacks them, so no information is lost.
+        """
+        if (keep_source, keep_external_id) == (drop_source, drop_external_id):
+            return False
+        keep = self.conn.execute(
+            "SELECT * FROM tenders WHERE source = ? AND external_id = ?",
+            (keep_source, keep_external_id),
+        ).fetchone()
+        drop = self.conn.execute(
+            "SELECT * FROM tenders WHERE source = ? AND external_id = ?",
+            (drop_source, drop_external_id),
+        ).fetchone()
+        if keep is None or drop is None:
+            return False
+
+        def pick(field: str) -> str:
+            return keep[field] or drop[field] or ""
+
+        def pick_detail(field: str) -> str:
+            # Prefer the row whose card was actually loaded; otherwise the
+            # keeper stays the source of record.
+            if keep["detail_loaded"] and not drop["detail_loaded"]:
+                return keep[field] or ""
+            if drop["detail_loaded"] and not keep["detail_loaded"]:
+                return drop[field] or ""
+            return keep[field] or drop[field] or ""
+
+        def pick_detail_price(field: str):
+            if keep["detail_loaded"] and not drop["detail_loaded"]:
+                return keep[field]
+            if drop["detail_loaded"] and not keep["detail_loaded"]:
+                return drop[field]
+            return keep[field] if keep[field] is not None else drop[field]
+
+        def pick_json(field: str) -> str:
+            keep_value = keep[field] or ""
+            if keep_value not in ("", "[]"):
+                return keep_value
+            return drop[field] or keep_value or "[]"
+
+        def analysis_rank(row: sqlite3.Row) -> tuple[int, int, str]:
+            return (
+                1 if row["analyzed_at"] and not row["ai_error"] else 0,
+                row["ai_score"] if row["ai_score"] is not None else -1,
+                row["analyzed_at"] or "",
+            )
+
+        analysis = keep if analysis_rank(keep) >= analysis_rank(drop) else drop
+        first_seen_values = [v for v in (keep["first_seen_at"], drop["first_seen_at"]) if v]
+        last_seen_values = [v for v in (keep["last_seen_at"], drop["last_seen_at"]) if v]
+        notified_values = [v for v in (keep["notified_at"], drop["notified_at"]) if v]
+
+        updates = {
+            "number": pick("number"),
+            "url": pick("url"),
+            "title": pick_detail("title"),
+            "customer": pick_detail("customer"),
+            "procedure": pick_detail("procedure"),
+            "status": pick("status"),
+            "deadline": pick("deadline"),
+            "price_raw": pick_detail("price_raw"),
+            "price_byn": pick_detail_price("price_byn"),
+            "region": pick("region"),
+            "industry": pick("industry"),
+            "published": pick("published"),
+            "delivery_place": pick("delivery_place"),
+            "okrb": pick("okrb"),
+            "contact": pick("contact"),
+            "detail_loaded": 1 if (keep["detail_loaded"] or drop["detail_loaded"]) else 0,
+            "detail_rechecked": (
+                1 if (keep["detail_rechecked"] or drop["detail_rechecked"]) else 0
+            ),
+            "lots_json": pick_json("lots_json"),
+            "documents_json": pick_json("documents_json"),
+            "detail_text": keep["detail_text"] or drop["detail_text"] or "",
+            "search_query": pick("search_query"),
+            "ai_score": analysis["ai_score"],
+            "ai_relevant": analysis["ai_relevant"],
+            "ai_category": analysis["ai_category"] or "",
+            "ai_reason": analysis["ai_reason"] or "",
+            "ai_signals_json": analysis["ai_signals_json"] or "[]",
+            "ai_model": analysis["ai_model"] or "",
+            "ai_criteria_hash": analysis["ai_criteria_hash"] or "",
+            "ai_guardrails_version": analysis["ai_guardrails_version"] or "",
+            "ai_error": analysis["ai_error"] or "",
+            "ai_attempts": (keep["ai_attempts"] or 0) + (drop["ai_attempts"] or 0),
+            "analyzed_at": analysis["analyzed_at"],
+            "notified_at": min(notified_values) if notified_values else None,
+            "first_seen_at": min(first_seen_values) if first_seen_values else now_iso(),
+            "last_seen_at": max(last_seen_values) if last_seen_values else now_iso(),
+        }
+        assignments = ", ".join(f"{field} = ?" for field in updates)
+        params = [*updates.values(), keep_source, keep_external_id]
+        try:
+            with self.conn:
+                self.conn.execute(
+                    f"UPDATE tenders SET {assignments} "
+                    "WHERE source = ? AND external_id = ?",
+                    params,
+                )
+                self.conn.execute(
+                    "UPDATE icetrade_cards SET source = ?, external_id = ? "
+                    "WHERE source = ? AND external_id = ?",
+                    (keep_source, keep_external_id, drop_source, drop_external_id),
+                )
+                self.conn.execute(
+                    "DELETE FROM tenders WHERE source = ? AND external_id = ?",
+                    (drop_source, drop_external_id),
+                )
+        except Exception:
+            log.exception(
+                "Не удалось склеить %s/%s с %s/%s",
+                keep_source,
+                keep_external_id,
+                drop_source,
+                drop_external_id,
+            )
+            raise
+        log.info(
+            "Склеен дубль %s/%s -> %s/%s",
+            drop_source,
+            drop_external_id,
+            keep_source,
+            keep_external_id,
+        )
+        return True
+
     def cleanup(self, retention_days: int = 30) -> int:
         cutoff = (datetime.now() - timedelta(days=max(1, retention_days))).isoformat(timespec="seconds")
         cursor = self.conn.execute(

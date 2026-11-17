@@ -36,6 +36,20 @@ CARD_WITH_GZ = """<html><body>
 <a href="https://goszakupki.by/etrade/view/3833599">открыть приглашение на площадке</a>
 </body></html>"""
 
+CARD_WITH_GZ_REQUEST = """<html><body>
+<div>Просмотр закупки</div>
+<div>Процедура закупки № 2026-1407406</div><div>Запрос ценовых предложений</div>
+<div>Отрасль</div><div>Строительство / архитектура</div>
+<div>Название процедуры закупки</div><div>Гравийно-песчаная смесь С2</div>
+<div>Сведения о закупающей организации, организаторе</div>
+<div>Наименование, место нахождения, УНП</div><div>закупающей организации</div><div>ДЭУ №35</div>
+<div>Дата окончания приема предложений</div><div>18.11.2026</div>
+<div>Общая ориентировочная стоимость закупки</div><div>1 000.00</div><div>BYN</div>
+<div>Место поставки товара, выполнения работ, оказания услуг</div><div>Республика Беларусь, Витебская область, г. Витебск</div>
+<a href="https://www.goszakupki.by/request/view/3835230">открыть приглашение на площадке</a>
+<a href="https://www.goszakupki.by/request/get-file/3835230?c=detail&amp;f=0">скачать</a>
+</body></html>"""
+
 CARD_NO_GZ = """<html><body>
 <div>Просмотр закупки</div>
 <div>Процедура закупки № 2026-1407157</div><div>Запрос ценовых предложений</div>
@@ -104,6 +118,42 @@ def test_parse_card_maps_to_goszakupki():
     assert "Брестская область" in tender.delivery_place
     assert tender.okrb == "43.12.12.400"
     assert tender.industry.startswith("Строительство")
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "request",
+        "etrade",
+        "marketing",
+        "single-source",
+        "auction",
+        "limited",
+        "two-stage-first",
+        "two-stage-second",
+    ],
+)
+def test_parse_card_maps_goszakupki_view_links(prefix):
+    # Live icetrade cards link to https://www.goszakupki.by/request/view/<id>,
+    # not only /etrade/view/. Missing that form produced cross-source duplicates.
+    src = IceTradeSource.__new__(IceTradeSource)
+    listing = {
+        "card_id": "1407406",
+        "url": "https://icetrade.by/tenders/all/view/1407406",
+        "title": "Гравийно-песчаная смесь С2",
+        "number": "2026-1407406",
+        "price_raw": "1 000.00 BYN",
+        "deadline": "18.11.2026",
+    }
+    html = CARD_WITH_GZ_REQUEST.replace(
+        "https://www.goszakupki.by/request/view/3835230",
+        f"https://www.goszakupki.by/{prefix}/view/3835230",
+    )
+    tender, gz = src.parse_card(html, listing)
+    assert gz == "3835230"
+    assert tender.source == "goszakupki"
+    assert tender.external_id == "auc0003835230"
+    assert tender.url == f"https://goszakupki.by/{prefix}/view/3835230"
 
 
 def test_parse_card_without_gz_link_uses_ice_source():
