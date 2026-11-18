@@ -89,7 +89,13 @@ def test_build_reports_creates_all_files(config):
     assert "Витебская область" in html_text
     assert 'data-topic="equipment"' in html_text
     assert 'data-price="10000.00"' in html_text
+    assert 'data-price-band="below"' in html_text
     assert 'id="min-price"' in html_text
+    assert 'id="fprice-20000"' in html_text
+    assert 'for="fprice-20000"' in html_text
+    assert 'for="fprice-all"' in html_text
+    assert '#fprice-20000:checked' in html_text
+    assert '[data-price-band~="20000"]' in html_text
     assert "20 000" in html_text
     assert "Тендеры без указанной цены не скрываются" in html_text
 
@@ -362,7 +368,28 @@ def test_report_price_filter_marks_unknown_prices(config):
     html_text = paths.html.read_text(encoding="utf-8")
 
     assert 'data-price=""' in html_text
+    assert 'data-price-band="none"' in html_text
     assert "Тендеры без указанной цены не скрываются" in html_text
+
+
+def test_report_price_bands_cover_presets(config):
+    cheap = make_result()
+    cheap.tender.price_byn = 25_000.0
+    mid = make_result()
+    mid.tender.external_id = "auc2"
+    mid.tender.price_byn = 60_000.0
+    big = make_result()
+    big.tender.external_id = "auc3"
+    big.tender.price_byn = 150_000.0
+
+    paths = build_reports([cheap, mid, big], config, make_stats())
+    html_text = paths.html.read_text(encoding="utf-8")
+
+    assert 'data-price-band="20000"' in html_text
+    assert 'data-price-band="20000 50000"' in html_text
+    assert 'data-price-band="20000 50000 100000"' in html_text
+    assert 'id="fprice-50000"' in html_text
+    assert 'id="fprice-100000"' in html_text
 
 
 def test_report_mobile_layout_does_not_overflow(config):

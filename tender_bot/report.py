@@ -159,6 +159,21 @@ def _documents_html(result: TenderResult) -> str:
     return f'<div class="documents"><h4>Документы</h4><ul>{"".join(items)}</ul></div>'
 
 
+_PRICE_BANDS = ((20000, "20000"), (50000, "50000"), (100000, "100000"))
+
+
+def _price_band(price: float | None) -> str:
+    """Price buckets used by the pure-CSS minimum-price filter.
+
+    A tender matches every band it is at or above; unknown prices get ``none``
+    and stay visible for every preset. ``below`` means cheaper than 20 000 BYN.
+    """
+    if price is None:
+        return "none"
+    bands = [name for threshold, name in _PRICE_BANDS if price >= threshold]
+    return " ".join(bands) if bands else "below"
+
+
 def _card_html(result: TenderResult) -> str:
     tender = result.tender
     analysis = result.analysis
@@ -203,6 +218,7 @@ def _card_html(result: TenderResult) -> str:
     topic = assign_topic(result)
     topic_label = _TOPIC_SHORT_LABELS.get(topic, topic)
     price_attr = f"{tender.price_byn:.2f}" if tender.price_byn is not None else ""
+    price_band = _price_band(tender.price_byn)
 
     search_text = " ".join(
         [
@@ -226,7 +242,7 @@ def _card_html(result: TenderResult) -> str:
     )
 
     return f"""
-    <article class="card {_score_class(score)}" data-score="{score}" data-price="{price_attr}" data-text="{_escape(search_text)}" data-topic="{topic}" data-region="{region}">
+    <article class="card {_score_class(score)}" data-score="{score}" data-price="{price_attr}" data-price-band="{price_band}" data-text="{_escape(search_text)}" data-topic="{topic}" data-region="{region}">
       <div class="card-head">
         <div class="score">{score}<span>/10</span></div>
         <h2>{title_html}</h2>
@@ -376,6 +392,11 @@ def _filter_radios(initial_topic: str | None) -> str:
             f'<input type="radio" class="fradio" name="fregion" id="fregion-{region}" '
             f'{"checked" if region == "all" else ""}>'
         )
+    for price in ("all", "20000", "50000", "100000"):
+        radios.append(
+            f'<input type="radio" class="fradio" name="fprice" id="fprice-{price}" '
+            f'{"checked" if price == "all" else ""}>'
+        )
     return "".join(radios)
 
 
@@ -441,22 +462,30 @@ def _filter_css() -> str:
         ("other", ('data-region="other"',)),
         ("unknown", ('data-region="unknown"',)),
     )
+    prices = (
+        ("all", ()),
+        ("20000", ('data-price-band~="20000"', 'data-price-band~="none"')),
+        ("50000", ('data-price-band~="50000"', 'data-price-band~="none"')),
+        ("100000", ('data-price-band~="100000"', 'data-price-band~="none"')),
+    )
 
     lines = ["#cards .card { display: none; }"]
     for tid, tvalue in topics:
         for sid, svalue in scores:
             for rid, rvalue in regions:
-                prefix = (
-                    f"#ftopic-{tid}:checked ~ #fscore-{sid}:checked "
-                    f"~ #fregion-{rid}:checked ~ #cards .card"
-                )
-                selectors = [
-                    prefix + t + s + r
-                    for t in pieces(tvalue)
-                    for s in pieces(svalue)
-                    for r in pieces(rvalue)
-                ]
-                lines.append(", ".join(selectors) + " { display: block; }")
+                for pid, pvalue in prices:
+                    prefix = (
+                        f"#ftopic-{tid}:checked ~ #fscore-{sid}:checked "
+                        f"~ #fregion-{rid}:checked ~ #fprice-{pid}:checked ~ #cards .card"
+                    )
+                    selectors = [
+                        prefix + t + s + r + p
+                        for t in pieces(tvalue)
+                        for s in pieces(svalue)
+                        for r in pieces(rvalue)
+                        for p in pieces(pvalue)
+                    ]
+                    lines.append(", ".join(selectors) + " { display: block; }")
 
     for key in ("railway", "construction", "equipment"):
         lines.append(
@@ -471,6 +500,11 @@ def _filter_css() -> str:
     for key in ("vitebsk", "other", "unknown"):
         lines.append(
             f'#fregion-{key}:checked ~ .toolbar label[for="fregion-{key}"] '
+            "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
+        )
+    for key in ("20000", "50000", "100000"):
+        lines.append(
+            f'#fprice-{key}:checked ~ .toolbar label[for="fprice-{key}"] '
             "{ background: var(--accent); color: #fff; border-color: var(--accent); }"
         )
     return "\n    ".join(lines)
@@ -613,7 +647,10 @@ def _render_html(
       align-items: center;
       padding-top: 2px;
     }}
-    .price-filter label {{ font-size: 13px; color: var(--muted); }}
+    .price-filter .price-label, .price-filter .price-custom {{
+      font-size: 13px;
+      color: var(--muted);
+    }}
     .price-filter .price-input {{ flex: 0 1 120px; min-width: 90px; }}
     .price-filter .price-unit, .price-filter .price-hint {{
       font-size: 12px;
@@ -792,14 +829,15 @@ def _render_html(
     {topic_buttons}
     {region_labels}
     <div class="price-filter" role="group" aria-label="Фильтр по цене">
-      <label for="min-price">Цена от</label>
+      <span class="price-label">Цена от</span>
+      <label class="btn" for="fprice-20000">20 000</label>
+      <label class="btn" for="fprice-50000">50 000</label>
+      <label class="btn" for="fprice-100000">100 000</label>
+      <label class="btn" for="fprice-all">Сброс</label>
+      <label class="price-custom" for="min-price">своя сумма</label>
       <input id="min-price" class="price-input" type="number" min="0" step="1000" inputmode="numeric" placeholder="0">
       <span class="price-unit">BYN</span>
-      <button type="button" class="btn price-preset" data-price="20000">20 000</button>
-      <button type="button" class="btn price-preset" data-price="50000">50 000</button>
-      <button type="button" class="btn price-preset" data-price="100000">100 000</button>
-      <button type="button" class="btn" id="price-reset">Сброс</button>
-      <span class="price-hint">Тендеры без указанной цены не скрываются.</span>
+      <span class="price-hint">Кнопки работают без JavaScript. Тендеры без указанной цены не скрываются.</span>
     </div>
   </div>
   {errors_html}
@@ -816,12 +854,17 @@ def _render_html(
   const cards = Array.from(document.querySelectorAll('.card'));
   const search = document.getElementById('search');
   const minPrice = document.getElementById('min-price');
-  const priceReset = document.getElementById('price-reset');
-  const pricePresets = Array.from(document.querySelectorAll('.price-preset'));
+  const priceAll = document.getElementById('fprice-all');
+  const priceRadios = Array.from(document.querySelectorAll('input[name="fprice"]'));
 
   function applyFilters() {{
     const query = (search.value || '').toLowerCase().trim();
     const min = parseFloat(minPrice.value) || 0;
+    // Preset buttons are pure CSS; a custom sum is a JS enhancement and must
+    // temporarily disable the preset so both filters do not fight each other.
+    if (min > 0 && priceAll) {{
+      priceAll.checked = true;
+    }}
     for (const card of cards) {{
       const text = card.dataset.text || '';
       const price = parseFloat(card.dataset.price || '');
@@ -839,13 +882,11 @@ def _render_html(
 
   search.addEventListener('input', applyFilters);
   minPrice.addEventListener('input', applyFilters);
-  priceReset.addEventListener('click', () => {{
-    minPrice.value = '';
-    applyFilters();
-  }});
-  for (const button of pricePresets) {{
-    button.addEventListener('click', () => {{
-      minPrice.value = button.dataset.price || '';
+  for (const radio of priceRadios) {{
+    radio.addEventListener('change', () => {{
+      // Switching to a preset (or reset) clears the custom sum and its
+      // inline display overrides, so the pure-CSS preset takes effect.
+      minPrice.value = '';
       applyFilters();
     }});
   }}
