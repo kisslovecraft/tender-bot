@@ -976,6 +976,10 @@ class TenderBotService:
             if not result.analysis.error
             and result.analysis.score >= self.config.ai_min_score
             and not is_expired(result.tender.deadline)
+            # The detail recheck above may change the AI topic. Re-apply the
+            # regional scope so a construction/equipment tender outside
+            # Vitebsk city + district cannot slip into the report.
+            and region_allowed(result)
         ]
         # По убыванию оценки (главная градация); при равном балле быстрее тот,
 # у кого ближе срок подачи.
