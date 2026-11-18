@@ -2,9 +2,9 @@
 
 The normal cycle re-analyzes only tenders it collected in the current window.
 After a criteria / guardrails / model change, active tenders that are no longer
-collected keep their old scores. This tool finds such tenders and runs the
-production analyzer over them, including the detail fetch and recheck that the
-normal cycle performs for promising tenders.
+collected keep their old scores. This tool finds such tenders (and analyses
+without the AI topic) and runs the production analyzer over them, including the
+detail fetch and recheck that the normal cycle performs for promising tenders.
 
 Examples:
     python tools\\reanalyze_stale.py --dry-run
@@ -89,8 +89,10 @@ def select_stale(
     criteria_hash = analyzer.criteria_hash
     rows = service.db.conn.execute(
         "SELECT * FROM tenders WHERE analyzed_at IS NOT NULL "
-        "AND ai_criteria_hash != ? ORDER BY ai_score DESC, deadline",
-        (criteria_hash,),
+        "AND (ai_criteria_hash != ? OR ai_guardrails_version != ? OR ai_topic = '' "
+        "OR ai_category IN ('railway', 'construction', 'equipment')) "
+        "ORDER BY ai_score DESC, deadline",
+        (criteria_hash, GUARDRAILS_VERSION),
     ).fetchall()
     selected: list[Tender] = []
     needle = region.strip().lower()

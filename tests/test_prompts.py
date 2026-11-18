@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tender_bot.ai.prompts import build_user_prompt
+from tender_bot.ai.prompts import build_system_prompt, build_user_prompt
 from tender_bot.models import Tender
 
 
@@ -46,3 +46,12 @@ def test_user_prompt_includes_lots_only_when_detail_requested():
     with_detail = build_user_prompt(tender, include_detail=True)
     assert "Песок" not in without_detail
     assert "Песок" in with_detail
+
+
+def test_system_prompt_asks_for_ai_topic():
+    prompt = build_system_prompt("Критерии компании")
+    assert '"topic": "construction"' in prompt
+    assert '"railway"' in prompt
+    assert '"equipment"' in prompt
+    assert "монтаж металлокаркаса" in prompt
+    assert "это construction" in prompt

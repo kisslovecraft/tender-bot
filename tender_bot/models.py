@@ -70,6 +70,7 @@ class Analysis:
     score: int = 0
     relevant: bool = False
     category: str = ""
+    topic: str = ""
     reason: str = ""
     signals: list[str] = field(default_factory=list)
     model: str = ""

@@ -138,6 +138,7 @@ def test_needs_analysis_lifecycle(db):
         score=8,
         relevant=True,
         category="Песок",
+        topic="equipment",
         reason="Подходит",
         signals=["песок"],
         model="qwen2.5:7b",
@@ -150,6 +151,7 @@ def test_needs_analysis_lifecycle(db):
     assert loaded is not None
     assert loaded.score == 8
     assert loaded.relevant is True
+    assert loaded.topic == "equipment"
     assert loaded.signals == ["песок"]
     assert loaded.attempts == 1
 
@@ -436,6 +438,7 @@ def test_merge_tender_keeps_best_fields_and_analysis(db):
             score=7,
             relevant=True,
             category="Общестрой",
+            topic="",
             reason="keeper",
             signals=["a"],
             model="m",
@@ -462,6 +465,7 @@ def test_merge_tender_keeps_best_fields_and_analysis(db):
             score=9,
             relevant=True,
             category="Лучше",
+            topic="construction",
             reason="duplicate",
             signals=["b"],
             model="m",
@@ -494,6 +498,7 @@ def test_merge_tender_keeps_best_fields_and_analysis(db):
     assert analysis is not None
     assert analysis.score == 9
     assert analysis.category == "Лучше"
+    assert analysis.topic == "construction"
     assert analysis.reason == "duplicate"
     assert analysis.signals == ["b"]
     assert analysis.attempts == 2

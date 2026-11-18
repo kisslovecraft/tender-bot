@@ -270,6 +270,47 @@ def test_topic_morning_digest_sends_each_topic(config, db, tmp_path):
     assert len(notifier.documents) == 3
 
 
+def test_topic_digest_routes_by_ai_topic_not_keywords(config, db, tmp_path):
+    """AI topic wins over railway-sounding title words."""
+    import tender_bot.service as service_module
+    from datetime import datetime
+
+    from tender_bot.models import TenderResult
+    from tender_bot.report import build_reports
+
+    notifier = DigestNotifier()
+    service = make_service(config, db, notifier)
+    service.config = replace(
+        config,
+        telegram_send_report="daily",
+        telegram_topics_enabled=True,
+        telegram_thread_railway=2,
+        telegram_thread_construction=4,
+        telegram_thread_equipment=6,
+        report_dir=tmp_path / "reports-ai-topic",
+    )
+
+    result = TenderResult(
+        tender=make_tender(
+            external_id="metal-frame",
+            title="Монтаж каркаса и металлоконструкций возле рельсового склада",
+        ),
+        analysis=make_analysis(
+            category="Общестроительные работы / Монтаж",
+            topic="construction",
+        ),
+    )
+    stats = service_module.RunStats(collected=1, new_count=0, results=1, model="m")
+    stats.report_paths = build_reports([result], service.config, stats.as_report_dict())
+
+    service._send_topic_digests(
+        stats, [result], now=datetime(2026, 11, 18, 12, 0, 0)
+    )
+
+    assert len(notifier.documents) == 1
+    assert notifier.documents[0][2] == 4  # construction, not railway (2)
+
+
 def test_topic_daily_digest_sends_each_topic(config, db, tmp_path):
     """Режим daily: каждая тема шлётся независимо (раньше — только первая)."""
     import tender_bot.service as service_module

@@ -52,6 +52,7 @@ def _result_to_dict(result: TenderResult) -> dict:
         "score": analysis.score,
         "relevant": analysis.relevant,
         "category": analysis.category,
+        "topic": assign_topic(result),
         "reason": analysis.reason,
         "signals": analysis.signals,
         "id": tender.external_id,
@@ -199,11 +200,16 @@ def _card_html(result: TenderResult) -> str:
             f'<details><summary>Лоты и документы</summary>{lots_html}{docs_html}</details>'
         )
 
+    topic = assign_topic(result)
+    topic_label = _TOPIC_SHORT_LABELS.get(topic, topic)
+    price_attr = f"{tender.price_byn:.2f}" if tender.price_byn is not None else ""
+
     search_text = " ".join(
         [
             tender.title,
             tender.customer,
             analysis.category,
+            topic_label,
             analysis.reason,
             " ".join(analysis.signals),
             tender.procedure,
@@ -220,7 +226,7 @@ def _card_html(result: TenderResult) -> str:
     )
 
     return f"""
-    <article class="card {_score_class(score)}" data-score="{score}" data-text="{_escape(search_text)}" data-topic="{assign_topic(result)}" data-region="{region}">
+    <article class="card {_score_class(score)}" data-score="{score}" data-price="{price_attr}" data-text="{_escape(search_text)}" data-topic="{topic}" data-region="{region}">
       <div class="card-head">
         <div class="score">{score}<span>/10</span></div>
         <h2>{title_html}</h2>
@@ -228,7 +234,7 @@ def _card_html(result: TenderResult) -> str:
       </div>
       <div class="meta">{meta}</div>
       <p class="reason">{reason}</p>
-      <p class="region-line">{region_marker}</p>
+      <p class="region-line"><span class="topic-badge topic-{topic}">{_escape(topic_label)}</span>{region_marker}</p>
       <div class="signals">{signals}</div>
       {''.join(details_parts)}
     </article>
@@ -599,6 +605,22 @@ def _render_html(
       -webkit-tap-highlight-color: transparent;
     }}
     .toolbar .btn:hover {{ border-color: var(--accent); }}
+    .price-filter {{
+      display: flex;
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding-top: 2px;
+    }}
+    .price-filter label {{ font-size: 13px; color: var(--muted); }}
+    .price-filter .price-input {{ flex: 0 1 120px; min-width: 90px; }}
+    .price-filter .price-unit, .price-filter .price-hint {{
+      font-size: 12px;
+      color: var(--muted);
+    }}
+    .price-filter .price-hint {{ flex: 1 1 100%; }}
+    .price-filter .btn {{ padding: 7px 11px; }}
     .fradio {{ position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; }}
     {filter_css}
     .card {{
@@ -662,6 +684,19 @@ def _render_html(
     .region-badge.region-vitebsk {{ background: #e6f6ec; color: #1e7a41; }}
     .region-badge.region-other {{ background: #fbecec; color: #ac2c2c; }}
     .region-badge.region-unknown {{ background: #fff3da; color: #8f5f0a; }}
+    .topic-badge {{
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      margin-right: 6px;
+      background: #eef4f8;
+      color: #3d5266;
+    }}
+    .topic-badge.topic-railway {{ background: #e8f0fe; color: #1a4fa0; }}
+    .topic-badge.topic-construction {{ background: #fff1e6; color: #9a4b0f; }}
+    .topic-badge.topic-equipment {{ background: #eef7e6; color: #3f6b1e; }}
     .signals {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }}
     .signal {{
       background: #f0f4f8;
@@ -756,6 +791,16 @@ def _render_html(
     {score_labels}
     {topic_buttons}
     {region_labels}
+    <div class="price-filter" role="group" aria-label="Фильтр по цене">
+      <label for="min-price">Цена от</label>
+      <input id="min-price" class="price-input" type="number" min="0" step="1000" inputmode="numeric" placeholder="0">
+      <span class="price-unit">BYN</span>
+      <button type="button" class="btn price-preset" data-price="20000">20 000</button>
+      <button type="button" class="btn price-preset" data-price="50000">50 000</button>
+      <button type="button" class="btn price-preset" data-price="100000">100 000</button>
+      <button type="button" class="btn" id="price-reset">Сброс</button>
+      <span class="price-hint">Тендеры без указанной цены не скрываются.</span>
+    </div>
   </div>
   {errors_html}
   <div id="cards">
@@ -766,18 +811,44 @@ def _render_html(
   </footer>
 </main>
 <script>
-  // Filters (темы и оценка) работают на чистом CSS через radio + :checked.
-  // Здесь только живой текстовый поиск поверх выбранного фильтра: без JS
-  // файл тоже полностью рабочий.
+  // Фильтры темы/оценки/региона работают на чистом CSS через radio + :checked.
+  // Здесь живой текстовый поиск и фильтр по минимальной цене поверх них.
   const cards = Array.from(document.querySelectorAll('.card'));
   const search = document.getElementById('search');
-  search.addEventListener('input', () => {{
+  const minPrice = document.getElementById('min-price');
+  const priceReset = document.getElementById('price-reset');
+  const pricePresets = Array.from(document.querySelectorAll('.price-preset'));
+
+  function applyFilters() {{
     const query = (search.value || '').toLowerCase().trim();
+    const min = parseFloat(minPrice.value) || 0;
     for (const card of cards) {{
       const text = card.dataset.text || '';
-      card.style.display = (query && !text.includes(query)) ? 'none' : '';
+      const price = parseFloat(card.dataset.price || '');
+      const hasPrice = !Number.isNaN(price);
+      let visible = true;
+      if (query && !text.includes(query)) {{
+        visible = false;
+      }}
+      if (min > 0 && hasPrice && price < min) {{
+        visible = false;
+      }}
+      card.style.display = visible ? '' : 'none';
     }}
+  }}
+
+  search.addEventListener('input', applyFilters);
+  minPrice.addEventListener('input', applyFilters);
+  priceReset.addEventListener('click', () => {{
+    minPrice.value = '';
+    applyFilters();
   }});
+  for (const button of pricePresets) {{
+    button.addEventListener('click', () => {{
+      minPrice.value = button.dataset.price || '';
+      applyFilters();
+    }});
+  }}
 </script>
 </body>
 </html>
@@ -792,6 +863,7 @@ def _write_csv(path: Path, results: list[TenderResult]) -> None:
         "price",
         "deadline",
         "category",
+        "topic",
         "reason",
         "signals",
         "procedure",
@@ -818,6 +890,7 @@ def _write_csv(path: Path, results: list[TenderResult]) -> None:
                     "price": row["price"],
                     "deadline": row["deadline"],
                     "category": row["category"],
+                    "topic": row["topic"],
                     "reason": row["reason"],
                     "signals": "; ".join(row["signals"]),
                     "procedure": row["procedure"],

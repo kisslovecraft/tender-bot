@@ -7,9 +7,9 @@ The group "Aldencorp / Тендера" has three forum topics:
 - ``equipment`` — 🚜 Аренда техники (своя техника и её аренда: манипулятор,
   самосвал, экскаватор, генераторы, перевозка сыпучих).
 
-Classification is best-effort: it first uses the AI category, then falls back
-to keywords in the title. The rules are permissive on purpose — a suitable
-tender is never dropped, it just lands in the closest topic.
+Classification is done by the AI: the analysis stores one of the three topic
+keys. Keyword rules remain only as a fallback for old analyses and AI errors, so
+a suitable tender is never dropped just because its topic is missing.
 
 Regional rules (matching is done on the delivery place / region text):
 - ``railway`` works all over Belarus;
@@ -40,6 +40,24 @@ TOPIC_LABELS = {
     TOPIC_RAILWAY: "🚂 Железка",
     TOPIC_CONSTRUCTION: "🏗 Стройка и материалы",
     TOPIC_EQUIPMENT: "🚜 Аренда техники",
+}
+
+_TOPIC_ALIASES = {
+    "railway": TOPIC_RAILWAY,
+    "rail": TOPIC_RAILWAY,
+    "жд": TOPIC_RAILWAY,
+    "железка": TOPIC_RAILWAY,
+    "железнодорожные работы": TOPIC_RAILWAY,
+    "железнодорожное": TOPIC_RAILWAY,
+    "construction": TOPIC_CONSTRUCTION,
+    "стройка": TOPIC_CONSTRUCTION,
+    "строительство": TOPIC_CONSTRUCTION,
+    "смр": TOPIC_CONSTRUCTION,
+    "общестроительные работы": TOPIC_CONSTRUCTION,
+    "equipment": TOPIC_EQUIPMENT,
+    "техника": TOPIC_EQUIPMENT,
+    "аренда техники": TOPIC_EQUIPMENT,
+    "аренда": TOPIC_EQUIPMENT,
 }
 
 _RAILWAY_TEXT_KEYWORDS = (
@@ -105,12 +123,34 @@ def topic_label(topic: str) -> str:
     return TOPIC_LABELS.get(topic, topic)
 
 
-def assign_topic(result) -> str:
-    """Return the topic key for a suitable TenderResult.
+def normalize_topic(value: str | None) -> str:
+    """Return a valid topic key from an AI value, or "" when it is unknown.
 
-    Order matters: railway wins first (a railway materials delivery belongs to
-    the railway topic even though we would haul it with our equipment), then
-    equipment (own machinery and materials we transport), then construction.
+    The model is asked for one of ``railway`` / ``construction`` / ``equipment``;
+    the aliases keep old or slightly different answers usable.
+    """
+    text = (value or "").strip().lower().replace("ё", "е")
+    if not text:
+        return ""
+    if text in _TOPIC_ALIASES:
+        return _TOPIC_ALIASES[text]
+    if text.startswith("жд") and (len(text) == 2 or not text[2].isalpha()):
+        return TOPIC_RAILWAY
+    if text.startswith("железнодорож"):
+        return TOPIC_RAILWAY
+    if text.startswith("строит"):
+        return TOPIC_CONSTRUCTION
+    if text.startswith("техник"):
+        return TOPIC_EQUIPMENT
+    return ""
+
+
+def _assign_topic_by_keywords(result) -> str:
+    """Fallback routing for analyses without an AI topic.
+
+    Used for old stored analyses, prefilter rows and AI errors. The rules are
+    permissive on purpose — a suitable tender is never dropped, it just lands
+    in the closest topic.
     """
     category = (result.analysis.category or "").strip().lower()
     title = (result.tender.title or "").strip().lower()
@@ -126,6 +166,20 @@ def assign_topic(result) -> str:
         return TOPIC_EQUIPMENT
 
     return TOPIC_CONSTRUCTION
+
+
+def assign_topic(result) -> str:
+    """Return the topic key for a suitable TenderResult.
+
+    The AI's ``topic`` field wins. Keyword routing is only a fallback for old
+    analyses (stored before the topic field existed) and for AI errors. This
+    avoids false routing such as a building metal-frame job landing in the
+    railway topic because of the word «сталь» or «блок».
+    """
+    ai_topic = normalize_topic(getattr(result.analysis, "topic", ""))
+    if ai_topic:
+        return ai_topic
+    return _assign_topic_by_keywords(result)
 
 
 # --- Regional scope -----------------------------------------------------

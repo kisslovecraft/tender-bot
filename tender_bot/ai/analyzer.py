@@ -7,6 +7,7 @@ import re
 from ..config import Config
 from ..models import Analysis, Tender
 from ..textutils import contains_any, is_expired, normalize_text, now_iso
+from ..topics import normalize_topic
 from .errors import LocalAIError
 from .prompts import build_system_prompt, build_user_prompt
 
@@ -14,7 +15,8 @@ log = logging.getLogger(__name__)
 
 # Bump this whenever the deterministic guardrails below change. Analyses store
 # the version so the service can re-evaluate tenders automatically after a fix.
-GUARDRAILS_VERSION = "6"
+# v7: AI assigns the report topic; stored analyses without it are stale.
+GUARDRAILS_VERSION = "7"
 
 OTHER_REGION_MARKERS = (
     "минск",
@@ -468,6 +470,7 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
     notes: list[str] = []
     region = _region_status(tender)
     railway = _is_railway(tender)
+    topic = normalize_topic(analysis.topic)
     non_profile = _is_non_profile_service(tender)
     passenger = _is_passenger_transport(tender)
     equipment = _is_equipment_purchase(tender)
@@ -546,6 +549,7 @@ def apply_guardrails(tender: Tender, analysis: Analysis) -> Analysis:
         score=score,
         relevant=relevant,
         category=analysis.category,
+        topic=topic,
         reason=reason,
         signals=analysis.signals,
         model=analysis.model,
@@ -600,6 +604,7 @@ def normalize_analysis(data: dict, model: str) -> Analysis:
 
     relevant = bool(data.get("relevant", score >= 6))
     category = str(data.get("category", "")).strip()[:120]
+    topic = normalize_topic(str(data.get("topic", "")))
     reason = str(data.get("reason", "")).strip()[:600]
 
     signals_raw = data.get("signals", [])
@@ -616,6 +621,7 @@ def normalize_analysis(data: dict, model: str) -> Analysis:
         score=score,
         relevant=relevant,
         category=category,
+        topic=topic,
         reason=reason,
         signals=signals,
         model=model,

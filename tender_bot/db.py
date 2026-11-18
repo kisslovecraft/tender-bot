@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS tenders (
     ai_score INTEGER,
     ai_relevant INTEGER,
     ai_category TEXT NOT NULL DEFAULT '',
+    ai_topic TEXT NOT NULL DEFAULT '',
     ai_reason TEXT NOT NULL DEFAULT '',
     ai_signals_json TEXT NOT NULL DEFAULT '[]',
     ai_model TEXT NOT NULL DEFAULT '',
@@ -105,6 +106,7 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "ai_score": "INTEGER",
     "ai_relevant": "INTEGER",
     "ai_category": "TEXT NOT NULL DEFAULT ''",
+    "ai_topic": "TEXT NOT NULL DEFAULT ''",
     "ai_reason": "TEXT NOT NULL DEFAULT ''",
     "ai_signals_json": "TEXT NOT NULL DEFAULT '[]'",
     "ai_model": "TEXT NOT NULL DEFAULT ''",
@@ -386,6 +388,7 @@ class Database:
             analysis.score,
             1 if analysis.relevant else 0,
             analysis.category,
+            analysis.topic,
             analysis.reason,
             json.dumps(analysis.signals, ensure_ascii=False),
             analysis.model,
@@ -402,6 +405,7 @@ class Database:
                 ai_score = ?,
                 ai_relevant = ?,
                 ai_category = ?,
+                ai_topic = ?,
                 ai_reason = ?,
                 ai_signals_json = ?,
                 ai_model = ?,
@@ -422,6 +426,7 @@ class Database:
                     ai_score = ?,
                     ai_relevant = ?,
                     ai_category = ?,
+                    ai_topic = ?,
                     ai_reason = ?,
                     ai_signals_json = ?,
                     ai_model = ?,
@@ -439,9 +444,9 @@ class Database:
     def get_analysis(self, source: str, external_id: str) -> Analysis | None:
         row = self.conn.execute(
             """
-            SELECT ai_score, ai_relevant, ai_category, ai_reason, ai_signals_json,
-                   ai_model, ai_criteria_hash, ai_guardrails_version, ai_error,
-                   ai_attempts, analyzed_at
+            SELECT ai_score, ai_relevant, ai_category, ai_topic, ai_reason,
+                   ai_signals_json, ai_model, ai_criteria_hash, ai_guardrails_version,
+                   ai_error, ai_attempts, analyzed_at
             FROM tenders WHERE source = ? AND external_id = ?
             """,
             (source, external_id),
@@ -452,6 +457,7 @@ class Database:
             score=row["ai_score"] or 0,
             relevant=bool(row["ai_relevant"]),
             category=row["ai_category"] or "",
+            topic=row["ai_topic"] or "",
             reason=row["ai_reason"] or "",
             signals=_load_json(row["ai_signals_json"], []),
             model=row["ai_model"] or "",
@@ -740,6 +746,7 @@ class Database:
             "ai_score": analysis["ai_score"],
             "ai_relevant": analysis["ai_relevant"],
             "ai_category": analysis["ai_category"] or "",
+            "ai_topic": analysis["ai_topic"] or "",
             "ai_reason": analysis["ai_reason"] or "",
             "ai_signals_json": analysis["ai_signals_json"] or "[]",
             "ai_model": analysis["ai_model"] or "",

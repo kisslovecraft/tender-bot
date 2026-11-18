@@ -39,6 +39,7 @@ def make_result(**overrides) -> TenderResult:
         score=9,
         relevant=True,
         category="Доставка песка",
+        topic="equipment",
         reason="Прямое совпадение с профилем.",
         signals=["песок", "доставка"],
         model="qwen2.5:7b",
@@ -86,10 +87,16 @@ def test_build_reports_creates_all_files(config):
         in html_text
     )
     assert "Витебская область" in html_text
+    assert 'data-topic="equipment"' in html_text
+    assert 'data-price="10000.00"' in html_text
+    assert 'id="min-price"' in html_text
+    assert "20 000" in html_text
+    assert "Тендеры без указанной цены не скрываются" in html_text
 
     data = json.loads(paths.json.read_text(encoding="utf-8"))
     assert len(data) == 1
     assert data[0]["score"] == 9
+    assert data[0]["topic"] == "equipment"
     assert data[0]["title"].startswith("Доставка песка")
     assert data[0]["signals"] == ["песок", "доставка"]
     assert data[0]["documents"][0]["name"] == "ТЗ.pdf"
@@ -102,6 +109,7 @@ def test_build_reports_creates_all_files(config):
         rows = list(csv.DictReader(handle, delimiter=";"))
     assert len(rows) == 1
     assert rows[0]["score"] == "9"
+    assert rows[0]["topic"] == "equipment"
     assert rows[0]["title"].startswith("Доставка песка")
     assert rows[0]["signals"] == "песок; доставка"
 
@@ -329,6 +337,32 @@ def test_report_renders_zero_counters(config):
         "Подходящих сейчас в базе: 0 · Немедленных уведомлений в Telegram: 0 · "
         "Времени: 0 сек."
     ) in html_text
+
+
+def test_report_uses_ai_topic_over_keywords(config):
+    result = make_result()
+    result.tender.title = "Монтаж каркаса и металлоконструкций возле рельсового склада"
+    result.analysis = replace(result.analysis, topic="construction")
+
+    paths = build_reports([result], config, make_stats())
+    html_text = paths.html.read_text(encoding="utf-8")
+    data = json.loads(paths.json.read_text(encoding="utf-8"))
+
+    assert data[0]["topic"] == "construction"
+    assert 'data-topic="construction"' in html_text
+    assert '<span class="topic-badge topic-construction">🏗 Стройка</span>' in html_text
+
+
+def test_report_price_filter_marks_unknown_prices(config):
+    result = make_result()
+    result.tender.price_byn = None
+    result.tender.price_raw = ""
+
+    paths = build_reports([result], config, make_stats())
+    html_text = paths.html.read_text(encoding="utf-8")
+
+    assert 'data-price=""' in html_text
+    assert "Тендеры без указанной цены не скрываются" in html_text
 
 
 def test_report_mobile_layout_does_not_overflow(config):

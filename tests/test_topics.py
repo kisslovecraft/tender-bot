@@ -11,13 +11,14 @@ from tender_bot.topics import (
     TOPIC_ORDER,
     assign_topic,
     classify_region_text,
+    normalize_topic,
     region_allowed,
     tender_region,
     topic_label,
 )
 
 
-def make_result(category: str, title: str) -> TenderResult:
+def make_result(category: str, title: str, topic: str = "") -> TenderResult:
     tender = Tender(
         source="goszakupki",
         external_id="auc1",
@@ -25,7 +26,9 @@ def make_result(category: str, title: str) -> TenderResult:
         title=title,
         deadline="31.12.2027",
     )
-    analysis = Analysis(score=7, relevant=True, category=category, model="m")
+    analysis = Analysis(
+        score=7, relevant=True, category=category, topic=topic, model="m"
+    )
     return TenderResult(tender=tender, analysis=analysis)
 
 
@@ -104,6 +107,63 @@ def test_construction_does_not_leak_equipment_keyword():
         assign_topic(make_result("ремонт помещений", "Текущий ремонт кабинетов"))
         == TOPIC_CONSTRUCTION
     )
+
+
+def test_ai_topic_wins_over_keywords():
+    # AI says construction: a railway-sounding word in the title must not
+    # override it. This is the main reason for AI routing.
+    result = make_result(
+        "монтаж металлоконструкций",
+        "Монтаж каркаса и профлиста на рельсовом складе",
+        topic=TOPIC_CONSTRUCTION,
+    )
+    assert assign_topic(result) == TOPIC_CONSTRUCTION
+
+    result = make_result(
+        "Услуги техники",
+        "Аренда экскаватора",
+        topic=TOPIC_RAILWAY,
+    )
+    assert assign_topic(result) == TOPIC_RAILWAY
+
+
+def test_missing_or_invalid_ai_topic_falls_back_to_keywords():
+    assert (
+        assign_topic(make_result("прочее", "Укладка рельсов", topic=""))
+        == TOPIC_RAILWAY
+    )
+    assert (
+        assign_topic(make_result("прочее", "Укладка рельсов", topic="unknown"))
+        == TOPIC_RAILWAY
+    )
+
+
+def test_normalize_topic_aliases():
+    assert normalize_topic("railway") == TOPIC_RAILWAY
+    assert normalize_topic(" ЖД ") == TOPIC_RAILWAY
+    assert normalize_topic("железнодорожные работы") == TOPIC_RAILWAY
+    assert normalize_topic("construction") == TOPIC_CONSTRUCTION
+    assert normalize_topic("Строительство") == TOPIC_CONSTRUCTION
+    assert normalize_topic("equipment") == TOPIC_EQUIPMENT
+    assert normalize_topic("техника") == TOPIC_EQUIPMENT
+    assert normalize_topic("неизвестно") == ""
+
+
+def test_ai_topic_controls_region_scope():
+    # AI says railway -> allowed anywhere in Belarus.
+    railway = make_result("прочее", "Работы на объекте", topic=TOPIC_RAILWAY)
+    railway.tender.delivery_place = "г. Могилев"
+    assert region_allowed(railway) is True
+
+    # AI says construction -> outside Vitebsk is dropped even if the title
+    # contains a railway-sounding word.
+    construction = make_result(
+        "прочее",
+        "Монтаж каркаса возле рельсового склада",
+        topic=TOPIC_CONSTRUCTION,
+    )
+    construction.tender.delivery_place = "г. Могилев"
+    assert region_allowed(construction) is False
 
 
 def test_classify_region_vitebsk():

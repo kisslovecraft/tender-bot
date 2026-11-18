@@ -19,6 +19,7 @@ from tender_bot.ai.analyzer import (
     prefilter,
 )
 from tender_bot.models import Analysis, Tender
+from tender_bot.topics import TOPIC_CONSTRUCTION, TOPIC_RAILWAY
 
 
 def make_tender(**overrides) -> Tender:
@@ -127,11 +128,44 @@ def test_normalize_analysis_handles_bad_score_type():
     assert analysis.relevant is False
 
 
-def make_analysis(score: int = 8, relevant: bool = True, reason: str = "Подходит по профилю.") -> Analysis:
+def test_normalize_analysis_parses_topic_and_aliases():
+    analysis = normalize_analysis(
+        {"score": 7, "category": "Монтаж", "topic": "construction"}, "m"
+    )
+    assert analysis.topic == TOPIC_CONSTRUCTION
+
+    alias = normalize_analysis(
+        {"score": 7, "category": "ЖД", "topic": "ЖД-работы"}, "m"
+    )
+    assert alias.topic == TOPIC_RAILWAY
+
+    invalid = normalize_analysis({"score": 7, "topic": "unknown"}, "m")
+    assert invalid.topic == ""
+
+
+def test_guardrails_preserve_ai_topic():
+    tender = make_tender(
+        title="Монтаж каркаса и металлоконструкций для крепления профлиста",
+        region="Витебская область",
+        delivery_place="г. Витебск",
+    )
+    result = apply_guardrails(
+        tender, make_analysis(score=7, topic=TOPIC_CONSTRUCTION)
+    )
+    assert result.topic == TOPIC_CONSTRUCTION
+
+
+def make_analysis(
+    score: int = 8,
+    relevant: bool = True,
+    reason: str = "Подходит по профилю.",
+    topic: str = "",
+) -> Analysis:
     return Analysis(
         score=score,
         relevant=relevant,
         category="",
+        topic=topic,
         reason=reason,
         signals=[],
         model="qwen2.5:7b",
