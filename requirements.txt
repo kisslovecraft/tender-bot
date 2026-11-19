@@ -2,3 +2,8 @@ requests>=2.32
 beautifulsoup4>=4.12
 python-dotenv>=1.0
 truststore>=0.10
+
+# Deep analysis: document extraction and OCR/vision helpers.
+pypdf>=5.0
+pillow>=10.0
+pywin32>=306; sys_platform == "win32"

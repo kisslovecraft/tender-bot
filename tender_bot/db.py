@@ -10,7 +10,7 @@ from typing import Iterable
 
 from .documents import normalize_documents
 from .models import Analysis, Tender
-from .textutils import now_iso
+from .textutils import is_expired, now_iso
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +71,27 @@ CREATE TABLE IF NOT EXISTS icetrade_cards (
     card_id TEXT PRIMARY KEY,
     source TEXT NOT NULL DEFAULT '',
     external_id TEXT NOT NULL DEFAULT ''
+);
+"""
+
+CREATE_DEEP_TABLE = """
+CREATE TABLE IF NOT EXISTS deep_analyses (
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL DEFAULT '',
+    confidence INTEGER NOT NULL DEFAULT 0,
+    revenue_byn REAL,
+    cost_byn REAL,
+    margin_byn REAL,
+    margin_percent REAL,
+    documents_count INTEGER NOT NULL DEFAULT 0,
+    extracted_chars INTEGER NOT NULL DEFAULT 0,
+    report_path TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source, external_id)
 );
 """
 
@@ -147,6 +168,7 @@ class Database:
         self.conn.executescript(CREATE_TABLE)
         self.conn.executescript(CREATE_STATE_TABLE)
         self.conn.executescript(CREATE_ICETRADE_CARDS)
+        self.conn.executescript(CREATE_DEEP_TABLE)
         self._ensure_columns()
         self.conn.executescript(INDEXES)
         self.conn.commit()
@@ -521,6 +543,117 @@ class Database:
             rows,
         )
         self.conn.commit()
+
+    # -- deep analysis -------------------------------------------------------
+    def save_deep_analysis(
+        self,
+        source: str,
+        external_id: str,
+        *,
+        model: str,
+        verdict: str,
+        confidence: int,
+        revenue_byn: float,
+        cost_byn: float,
+        margin_byn: float,
+        margin_percent: float,
+        documents_count: int,
+        extracted_chars: int,
+        report_path: str,
+        result_json: str,
+        error: str = "",
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO deep_analyses (
+                source, external_id, created_at, model, verdict, confidence,
+                revenue_byn, cost_byn, margin_byn, margin_percent,
+                documents_count, extracted_chars, report_path, result_json, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source, external_id) DO UPDATE SET
+                created_at = excluded.created_at,
+                model = excluded.model,
+                verdict = excluded.verdict,
+                confidence = excluded.confidence,
+                revenue_byn = excluded.revenue_byn,
+                cost_byn = excluded.cost_byn,
+                margin_byn = excluded.margin_byn,
+                margin_percent = excluded.margin_percent,
+                documents_count = excluded.documents_count,
+                extracted_chars = excluded.extracted_chars,
+                report_path = excluded.report_path,
+                result_json = excluded.result_json,
+                error = excluded.error
+            """,
+            (
+                source,
+                external_id,
+                now_iso(),
+                model,
+                verdict,
+                int(confidence),
+                revenue_byn,
+                cost_byn,
+                margin_byn,
+                margin_percent,
+                int(documents_count),
+                int(extracted_chars),
+                report_path,
+                result_json,
+                error,
+            ),
+        )
+        self.conn.commit()
+
+    def get_deep_analysis(self, source: str, external_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM deep_analyses WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["result"] = _load_json(result.get("result_json"), {})
+        return result
+
+    def deep_candidates(
+        self,
+        min_score: int,
+        *,
+        include_expired: bool = False,
+        only_pending: bool = True,
+    ) -> list[Tender]:
+        query = (
+            "SELECT t.* FROM tenders t "
+            "WHERE t.ai_score >= ? AND t.analyzed_at IS NOT NULL "
+            "AND (t.ai_error IS NULL OR t.ai_error = '')"
+        )
+        if only_pending:
+            query += (
+                " AND NOT EXISTS ("
+                "SELECT 1 FROM deep_analyses d "
+                "WHERE d.source = t.source AND d.external_id = t.external_id "
+                "AND (d.error IS NULL OR d.error = '')"
+                ")"
+            )
+        query += " ORDER BY t.ai_score DESC, t.deadline, t.external_id"
+        rows = self.conn.execute(query, (min_score,)).fetchall()
+        candidates = [self._row_to_tender(row) for row in rows]
+        if not include_expired:
+            candidates = [tender for tender in candidates if not is_expired(tender.deadline)]
+        return candidates
+
+    def deep_stats(self) -> dict[str, int | str | None]:
+        def scalar(sql: str, params: tuple = ()):
+            row = self.conn.execute(sql, params).fetchone()
+            return row[0] if row else 0
+
+        return {
+            "deep_total": scalar("SELECT COUNT(*) FROM deep_analyses"),
+            "deep_ok": scalar("SELECT COUNT(*) FROM deep_analyses WHERE error = ''"),
+            "deep_errors": scalar("SELECT COUNT(*) FROM deep_analyses WHERE error != ''"),
+            "deep_last_at": scalar("SELECT MAX(created_at) FROM deep_analyses"),
+        }
 
     def get_stats(self) -> dict[str, int | str | None]:
         def scalar(sql: str, params: tuple = ()):

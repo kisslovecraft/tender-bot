@@ -58,3 +58,23 @@ def test_run_service_reports_busy_without_flag(config, capsys):
 
     assert code == 2
     assert "уже запущен" in capsys.readouterr().out
+
+
+def test_build_deep_llm_passes_url_and_model_flag(config, monkeypatch):
+    captured = {}
+
+    class FakeDeepLLM:
+        def __init__(self, cfg, **kwargs):
+            captured["config"] = cfg
+            captured.update(kwargs)
+
+    monkeypatch.setattr(run_module, "DeepLLM", FakeDeepLLM)
+    args = argparse.Namespace(
+        deep_url="http://127.0.0.1:8081",
+        deep_allow_any_model=True,
+    )
+    result = run_module._build_deep_llm(config, args)
+    assert isinstance(result, FakeDeepLLM)
+    assert captured["config"] is config
+    assert captured["url"] == "http://127.0.0.1:8081"
+    assert captured["allow_any_model"] is True

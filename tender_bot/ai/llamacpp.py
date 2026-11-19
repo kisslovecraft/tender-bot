@@ -74,7 +74,15 @@ class LlamaCppClient:
         if self.model and not Path(self.model).exists():
             raise LlamaCppError(f"Файл модели не найден: {self.model}")
 
-    def _payload(self, system: str, user: str) -> dict:
+    def _payload(
+        self,
+        system: str,
+        user: str,
+        *,
+        schema: dict | None = None,
+        schema_name: str = "response",
+        max_tokens: int | None = None,
+    ) -> dict:
         payload: dict = {
             "model": self.model or "local",
             "messages": [
@@ -83,17 +91,18 @@ class LlamaCppClient:
             ],
             "temperature": 0,
             "top_p": 0.9,
-            "max_tokens": self.config.ai_num_predict,
+            "max_tokens": max_tokens or self.config.ai_num_predict,
             "stream": False,
-            "response_format": {
+        }
+        if schema is not None:
+            payload["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "tender_analysis",
-                    "schema": OUTPUT_SCHEMA,
+                    "name": schema_name,
+                    "schema": schema,
                     "strict": True,
                 },
-            },
-        }
+            }
         if self.config.llamacpp_reasoning == "off":
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         elif self.config.llamacpp_reasoning == "on":
@@ -101,7 +110,24 @@ class LlamaCppClient:
         return payload
 
     def chat_json(self, system: str, user: str) -> dict:
-        payload = self._payload(system, user)
+        return self.chat_json_schema(system, user, OUTPUT_SCHEMA, schema_name="tender_analysis")
+
+    def chat_json_schema(
+        self,
+        system: str,
+        user: str,
+        schema: dict,
+        *,
+        schema_name: str = "response",
+        max_tokens: int | None = None,
+    ) -> dict:
+        payload = self._payload(
+            system,
+            user,
+            schema=schema,
+            schema_name=schema_name,
+            max_tokens=max_tokens,
+        )
         last_error: Exception | None = None
         for attempt in range(1, self.config.ai_retries + 1):
             started = time.monotonic()
@@ -139,7 +165,14 @@ class LlamaCppClient:
                             "проверьте --reasoning-budget 0 и enable_thinking=false"
                         )
                     raise LlamaCppError("пустой ответ модели")
-                return parse_json_object(str(content))
+                try:
+                    return parse_json_object(str(content))
+                except ValueError as exc:
+                    text = str(content)
+                    raise LlamaCppError(
+                        f"модель вернула не JSON ({len(text)} символов): {exc}. "
+                        f"Хвост ответа: …{text[-300:]}"
+                    ) from exc
             except (requests.RequestException, LlamaCppError, ValueError) as exc:
                 last_error = exc
                 log.warning(
@@ -155,6 +188,71 @@ class LlamaCppClient:
             f"не удалось получить корректный ответ после "
             f"{self.config.ai_retries} попыток: {last_error}"
         )
+
+    def describe_image(self, path: Path | str, prompt: str = "") -> str:
+        """Ask a multimodal llama.cpp model to describe an image.
+
+        This is best-effort: llama-server must be started with an ``mmproj``
+        projector.  A clear error is raised otherwise so the caller can record
+        the attachment as "not recognized" instead of failing the whole run.
+        """
+        import base64
+
+        path = Path(path)
+        suffix = path.suffix.lower()
+        mime = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".bmp": "image/bmp",
+            ".tif": "image/tiff",
+            ".tiff": "image/tiff",
+        }.get(suffix, "application/octet-stream")
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        question = prompt or (
+            "Опиши, что изображено. Если это скан или фото документа, извлеки весь "
+            "читаемый текст, числа, даты, подписи и таблицы. Не придумывай."
+        )
+        payload = {
+            "model": self.model or "local",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": question},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                        },
+                    ],
+                }
+            ],
+            "temperature": 0,
+            "max_tokens": 700,
+            "stream": False,
+        }
+        if self.config.llamacpp_reasoning == "off":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        try:
+            response = self.session.post(
+                self.base_url + "/v1/chat/completions",
+                json=payload,
+                timeout=self.config.ai_timeout,
+            )
+            if response.status_code >= 400:
+                raise LlamaCppError(
+                    f"модель не приняла изображение (HTTP {response.status_code}): "
+                    f"{response.text[:300]}. Для OCR нужен mmproj/vision."
+                )
+            data = response.json()
+            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            if not str(content).strip():
+                raise LlamaCppError("пустой ответ vision-модели")
+            return str(content)
+        except requests.RequestException as exc:
+            raise LlamaCppError(f"vision-запрос не удался: {exc}") from exc
 
     def close(self) -> None:
         self.session.close()

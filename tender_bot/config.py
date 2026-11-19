@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -131,6 +131,24 @@ class Config:
     db_path: Path
     criteria_path: Path
 
+    # Deep analysis (financial + legal agents). Defaults keep existing configs
+    # and tests working without new environment variables.
+    deep_dir: Path = field(default_factory=lambda: ROOT / "data" / "deep")
+    deep_reports_dir: Path = field(default_factory=lambda: ROOT / "reports" / "deep")
+    deep_prices_path: Path = field(default_factory=lambda: ROOT / "data" / "prices.json")
+    deep_ai_url: str = ""
+    deep_model_hint: str = "qwen"
+    deep_min_score: int = 6
+    deep_max_documents: int = 12
+    deep_max_file_mb: int = 25
+    deep_max_chars_per_doc: int = 12000
+    deep_max_total_chars: int = 24000
+    deep_ttl_days: int = 7
+    deep_timeout: float = 900.0
+    deep_num_predict: int = 2600
+    deep_alert_thread_id: int = 0
+    deep_vision: bool = True
+
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> "Config":
         env_file = Path(env_path) if env_path else ROOT / "config.env"
@@ -225,6 +243,24 @@ class Config:
             logs_dir=logs_dir,
             db_path=_path(os.getenv("DB_PATH"), data_dir / "tender_bot.sqlite3"),
             criteria_path=_path(os.getenv("CRITERIA_PATH"), ROOT / "criteria.txt"),
+            deep_dir=_path(os.getenv("DEEP_DIR"), data_dir / "deep"),
+            deep_reports_dir=_path(os.getenv("DEEP_REPORTS_DIR"), report_dir / "deep"),
+            deep_prices_path=_path(os.getenv("DEEP_PRICES_PATH"), data_dir / "prices.json"),
+            deep_ai_url=os.getenv("DEEP_AI_URL", "").strip().rstrip("/"),
+            deep_model_hint=os.getenv("DEEP_MODEL_HINT", "qwen").strip(),
+            deep_min_score=_int(os.getenv("DEEP_MIN_SCORE"), 6),
+            deep_max_documents=_int(os.getenv("DEEP_MAX_DOCUMENTS"), 12),
+            deep_max_file_mb=_int(os.getenv("DEEP_MAX_FILE_MB"), 25),
+            deep_max_chars_per_doc=_int(os.getenv("DEEP_MAX_CHARS_PER_DOC"), 12000),
+            deep_max_total_chars=_int(os.getenv("DEEP_MAX_TOTAL_CHARS"), 24000),
+            deep_ttl_days=_int(os.getenv("DEEP_TTL_DAYS"), 7),
+            deep_timeout=_float(os.getenv("DEEP_TIMEOUT_SECONDS"), 900.0),
+            deep_num_predict=_int(os.getenv("DEEP_NUM_PREDICT"), 2600),
+            deep_alert_thread_id=_int(
+                os.getenv("DEEP_ALERT_THREAD_ID"),
+                _int(os.getenv("TELEGRAM_ALERT_THREAD_ID"), 0),
+            ),
+            deep_vision=_bool(os.getenv("DEEP_VISION"), True),
         )
 
     def validate(self) -> None:
@@ -296,6 +332,24 @@ class Config:
                     "AI_BACKEND=llamacpp и LLAMACPP_AUTOSTART=true, но "
                     "LLAMACPP_MODEL_PATH не задан"
                 )
+        if not 0 <= self.deep_min_score <= 10:
+            raise ValueError("DEEP_MIN_SCORE должен быть от 0 до 10")
+        if self.deep_max_documents < 1:
+            raise ValueError("DEEP_MAX_DOCUMENTS должен быть >= 1")
+        if self.deep_max_file_mb < 1:
+            raise ValueError("DEEP_MAX_FILE_MB должен быть >= 1")
+        if self.deep_max_chars_per_doc < 500:
+            raise ValueError("DEEP_MAX_CHARS_PER_DOC должен быть >= 500")
+        if self.deep_max_total_chars < 1000:
+            raise ValueError("DEEP_MAX_TOTAL_CHARS должен быть >= 1000")
+        if self.deep_ttl_days < 1:
+            raise ValueError("DEEP_TTL_DAYS должен быть >= 1")
+        if self.deep_timeout <= 0:
+            raise ValueError("DEEP_TIMEOUT_SECONDS должен быть > 0")
+        if self.deep_num_predict < 200:
+            raise ValueError("DEEP_NUM_PREDICT должен быть >= 200")
+        if self.deep_alert_thread_id < 0:
+            raise ValueError("DEEP_ALERT_THREAD_ID должен быть >= 0")
         if self.heartbeat_stale_hours < 1:
             raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
         if not 0 <= self.ai_error_alert_rate <= 1:
