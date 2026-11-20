@@ -10,9 +10,13 @@ from pathlib import Path
 from typing import Callable
 from xml.etree import ElementTree
 
+from .ocr import OCRSettings, ocr_image, ocr_pdf
 from .storage import safe_filename
 
 log = logging.getLogger(__name__)
+
+# A PDF with less extracted text than this is treated as a scan and OCR'd.
+MIN_PDF_TEXT_CHARS = 200
 
 TEXT_EXTENSIONS = {
     ".txt",
@@ -231,7 +235,9 @@ def _binary_text(path: Path) -> str:
     return _clean_text("\n".join(chunks))
 
 
-def _pdf_text(path: Path) -> tuple[str, int, str]:
+def _pdf_text(
+    path: Path, ocr: OCRSettings | None = None
+) -> tuple[str, int, str]:
     from pypdf import PdfReader  # type: ignore[import-not-found]
 
     reader = PdfReader(str(path))
@@ -243,9 +249,38 @@ def _pdf_text(path: Path) -> tuple[str, int, str]:
             log.warning("PDF %s: не удалось извлечь страницу: %s", path.name, exc)
     text = _clean_text("\n\n".join(pages))
     note = "pypdf"
-    if len(text) < 30:
-        note = "pypdf: похоже на скан, текстовый слой отсутствует"
+    settings = ocr if ocr is not None else OCRSettings()
+    if len(text) < MIN_PDF_TEXT_CHARS:
+        text, note = _ocr_pdf_text(path, text, settings)
     return text, len(reader.pages), note
+
+
+def _ocr_pdf_text(path: Path, text: str, settings: OCRSettings) -> tuple[str, str]:
+    """OCR a scanned PDF and keep whichever text is richer."""
+    if not settings.enabled:
+        return text, "pypdf: похоже на скан, текстовый слой отсутствует"
+    try:
+        result = ocr_pdf(
+            path,
+            max_pages=settings.max_pages,
+            dpi=settings.dpi,
+            languages=settings.languages,
+        )
+    except Exception as exc:  # noqa: BLE001 - OCR must not kill the document
+        log.warning("OCR не сработал для %s: %s", path.name, exc)
+        return text, f"pypdf: похоже на скан; OCR не сработал: {exc}"
+
+    ocr_text = _clean_text(result.text)
+    pages_note = f"OCR Windows ({result.language or '?'}): {result.pages}"
+    if result.total_pages > result.pages:
+        pages_note += f" из {result.total_pages}"
+    pages_note += " стр."
+    if not ocr_text:
+        return text, "pypdf: текстовый слой отсутствует; OCR не нашёл текст"
+    if len(ocr_text) > len(text):
+        log.info("PDF %s: OCR дал %d символов", path.name, len(ocr_text))
+        return ocr_text, pages_note
+    return text, f"pypdf; {pages_note} не улучшил результат"
 
 
 def _rtf_text(raw: str) -> str:
@@ -277,7 +312,12 @@ def _html_text(raw: str) -> str:
         return _clean_text(html_module.unescape(text))
 
 
-def _image_text(path: Path, vision: VisionCallback | None) -> tuple[str, str]:
+def _image_text(
+    path: Path,
+    vision: VisionCallback | None,
+    ocr: OCRSettings | None = None,
+) -> tuple[str, str]:
+    settings = ocr if ocr is not None else OCRSettings()
     note_parts: list[str] = []
     try:
         from PIL import Image  # type: ignore[import-not-found]
@@ -286,6 +326,15 @@ def _image_text(path: Path, vision: VisionCallback | None) -> tuple[str, str]:
             note_parts.append(f"{image.width}x{image.height}px")
     except Exception as exc:  # noqa: BLE001 - metadata is optional
         note_parts.append(f"размер не определён: {exc}")
+    if settings.enabled:
+        try:
+            text = _clean_text(ocr_image(path, languages=settings.languages))
+            if text.strip():
+                note_parts.append("OCR Windows")
+                return text, "; ".join(note_parts)
+            note_parts.append("OCR Windows: текст не найден")
+        except Exception as exc:  # noqa: BLE001 - OCR is best effort
+            note_parts.append(f"OCR не сработал: {exc}")
     if vision is None:
         note_parts.append("OCR/vision не подключён")
         return "", "; ".join(note_parts)
@@ -304,6 +353,7 @@ def _zip_text(
     vision: VisionCallback | None,
     max_chars: int,
     depth: int,
+    ocr: OCRSettings | None = None,
 ) -> tuple[str, str]:
     unpacked = path.parent / f"{path.stem}_unpacked"
     if unpacked.exists():
@@ -341,6 +391,7 @@ def _zip_text(
                 target,
                 vision=vision,
                 max_chars=max_chars,
+                ocr=ocr,
                 _depth=depth + 1,
             )
             if extracted.text:
@@ -361,18 +412,20 @@ def extract_document(
     *,
     vision: VisionCallback | None = None,
     max_chars: int = 12000,
+    ocr: OCRSettings | None = None,
     _depth: int = 0,
 ) -> ExtractedDocument:
     """Extract readable text from one tender attachment.
 
     Supported: DOCX/DOCM, legacy DOC via Word COM (with a binary fallback),
-    PDF via pypdf, XLSX via OOXML, ZIP archives, text/HTML/RTF/CSV/JSON/XML,
-    and images via an optional vision callback.
+    PDF via pypdf with Windows OCR for scans, XLSX via OOXML, ZIP archives,
+    text/HTML/RTF/CSV/JSON/XML, and images via Windows OCR or a vision callback.
     """
     path = Path(path)
     suffix = path.suffix.lower()
     name = path.name
     kind = suffix.lstrip(".") or "unknown"
+    settings = ocr if ocr is not None else OCRSettings()
     try:
         if suffix in {".docx", ".docm"}:
             text, note = _docx_text(path)
@@ -386,7 +439,7 @@ def extract_document(
                 text = _binary_text(path)
                 note = f"Word COM недоступен ({exc}); извлечён бинарный текст"
         elif suffix == ".pdf":
-            text, pages, note = _pdf_text(path)
+            text, pages, note = _pdf_text(path, settings)
             text, truncated = _truncate(text, max_chars)
             return ExtractedDocument(
                 name=name,
@@ -403,7 +456,11 @@ def extract_document(
             note = "старый XLS: бинарное извлечение, проверьте вручную"
         elif suffix == ".zip" and _depth < 2:
             text, note = _zip_text(
-                path, vision=vision, max_chars=max_chars, depth=_depth
+                path,
+                vision=vision,
+                max_chars=max_chars,
+                depth=_depth,
+                ocr=settings,
             )
         elif suffix in {".html", ".htm"}:
             text = _html_text(_decode_bytes(path.read_bytes()))
@@ -415,7 +472,7 @@ def extract_document(
             text = _clean_text(_decode_bytes(path.read_bytes()))
             note = "текст"
         elif suffix in IMAGE_EXTENSIONS:
-            text, note = _image_text(path, vision)
+            text, note = _image_text(path, vision, settings)
         elif suffix == ".zip":
             text, note = "", "вложенный архив: глубина распаковки превышена"
         else:
@@ -450,6 +507,7 @@ def extract_all(
     vision: VisionCallback | None = None,
     max_chars_per_doc: int = 12000,
     max_total_chars: int = 24000,
+    ocr: OCRSettings | None = None,
 ) -> list[ExtractedDocument]:
     results: list[ExtractedDocument] = []
     total = 0
@@ -478,6 +536,7 @@ def extract_all(
             path_value,
             vision=vision,
             max_chars=min(max_chars_per_doc, remaining),
+            ocr=ocr,
         )
         # Keep the tender's original attachment name (without the numeric
         # download prefix) so the report can match extraction to documents.

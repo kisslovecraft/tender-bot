@@ -14,6 +14,7 @@ from ..textutils import is_expired, now_iso
 from .agents import DeepAgents
 from .extract import ExtractedDocument, extract_all, total_chars
 from .llm import DeepLLM
+from .ocr import OCRSettings
 from .prices import PriceCatalog
 from .prompts import build_context, tender_header
 from .report import DeepReportPaths, write_deep_report
@@ -145,6 +146,14 @@ class DeepAnalyzer:
             vision=self._vision(),
             max_chars_per_doc=getattr(self.config, "deep_max_chars_per_doc", 12000),
             max_total_chars=getattr(self.config, "deep_max_total_chars", 24000),
+            ocr=OCRSettings(
+                enabled=bool(getattr(self.config, "deep_ocr", True)),
+                max_pages=int(getattr(self.config, "deep_ocr_max_pages", 12)),
+                dpi=int(getattr(self.config, "deep_ocr_dpi", 200)),
+                languages=tuple(
+                    getattr(self.config, "deep_ocr_languages", ("ru", "en-US"))
+                ),
+            ),
         )
         context = build_context(
             tender,

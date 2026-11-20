@@ -176,6 +176,10 @@ class Config:
     deep_num_predict: int = 2600
     deep_alert_thread_id: int = 0
     deep_vision: bool = True
+    deep_ocr: bool = True
+    deep_ocr_max_pages: int = 12
+    deep_ocr_dpi: int = 200
+    deep_ocr_languages: tuple[str, ...] = ("ru", "en-US")
 
     # Shared AI lock and the Telegram button worker. These have defaults so
     # existing configs and tests keep working without new env variables.
@@ -308,6 +312,12 @@ class Config:
                 _int(os.getenv("TELEGRAM_ALERT_THREAD_ID"), 0),
             ),
             deep_vision=_bool(os.getenv("DEEP_VISION"), True),
+            deep_ocr=_bool(os.getenv("DEEP_OCR"), True),
+            deep_ocr_max_pages=_int(os.getenv("DEEP_OCR_MAX_PAGES"), 12),
+            deep_ocr_dpi=_int(os.getenv("DEEP_OCR_DPI"), 200),
+            deep_ocr_languages=(
+                tuple(_list(os.getenv("DEEP_OCR_LANGUAGES"))) or ("ru", "en-US")
+            ),
             ai_lock_wait_seconds=_float(
                 os.getenv("AI_LOCK_WAIT_SECONDS"), 3600.0
             ),
@@ -429,6 +439,12 @@ class Config:
             raise ValueError("DEEP_NUM_PREDICT должен быть >= 200")
         if self.deep_alert_thread_id < 0:
             raise ValueError("DEEP_ALERT_THREAD_ID должен быть >= 0")
+        if self.deep_ocr_max_pages < 1:
+            raise ValueError("DEEP_OCR_MAX_PAGES должен быть >= 1")
+        if not 50 <= self.deep_ocr_dpi <= 600:
+            raise ValueError("DEEP_OCR_DPI должен быть от 50 до 600")
+        if self.deep_ocr and not self.deep_ocr_languages:
+            raise ValueError("DEEP_OCR_LANGUAGES не должен быть пустым")
         if self.ai_lock_wait_seconds < 0:
             raise ValueError("AI_LOCK_WAIT_SECONDS должен быть >= 0")
         if self.ai_lock_poll_seconds <= 0:
