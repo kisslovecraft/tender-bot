@@ -101,8 +101,8 @@
 | `python run.py --worker` | То же, что `start_worker.bat`: постоянный воркер кнопок. |
 | `python run.py --worker-once` | Обработать одну задачу из очереди кнопок и выйти (удобно для отладки). |
 | `open_report.bat` | Открыть последний HTML-отчёт. |
-| `install_task.bat` | Создать задания Планировщика Windows: `TenderBot` (каждый день 08:00 + каждые 4 ч, с пробуждением ПК) и `TenderBotRepass` (воскресенье 10:00, недельный ИИ-обход с отчётом в ALERT). |
-| `install_worker_task.bat` | Создать задание `TenderBotWorker`: воркер кнопок запускается при входе в систему и перезапускается при сбое. |
+| `install_task.bat` | Создать задания Планировщика Windows: `TenderBot` (каждый день 08:00 + каждые 4 ч, с пробуждением ПК) и `TenderBotRepass` (воскресенье 10:00, недельный ИИ-обход с отчётом в ALERT). Запускаются скрыто, без окон консоли. |
+| `install_worker_task.bat` | Создать задание `TenderBotWorker`: воркер кнопок запускается при входе в систему и перезапускается при сбое. Окно консоли скрыто. |
 | `remove_task.bat` | Удалить задачи Планировщика (`TenderBot`, `TenderBotRepass`, `TenderBotWorker`). |
 
 Эквивалент через Python:
@@ -438,7 +438,7 @@ start_worker.bat
 install_worker_task.bat
 ```
 
-`install_worker_task.bat` создаёт задание Планировщика `TenderBotWorker`: оно стартует при входе в систему, перезапускается при сбое и не мешает расписанию `TenderBot`. Лог задания — `logs/task_worker.log`, лог Qwen — `logs/qwen_deep.log`. Проверить очередь можно через `python run.py --stats`: там есть `deep_queued` и `deep_running`.
+`install_worker_task.bat` создаёт задание Планировщика `TenderBotWorker`: оно стартует при входе в систему, перезапускается при сбое и не мешает расписанию `TenderBot`. Задания запускаются через `wscript` + `scripts/hidden_run.vbs`, поэтому окно консоли не появляется. Лог задания — `logs/task_worker.log`, лог Qwen — `logs/qwen_deep.log`. Проверить очередь можно через `python run.py --stats`: там есть `deep_queued` и `deep_running`.
 
 Требования:
 

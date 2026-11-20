@@ -2,13 +2,18 @@
 
 $taskName = 'TenderBot'
 $scriptPath = Join-Path $PSScriptRoot 'task_run.bat'
+$wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+$launcher = Join-Path $PSScriptRoot 'hidden_run.vbs'
 
 $start = (Get-Date).Date.AddHours(8)
 if ($start -lt (Get-Date)) {
     $start = $start.AddDays(1)
 }
 
-$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $scriptPath + '"')
+# wscript + hidden_run.vbs starts the batch with a hidden console window, so
+# scheduled runs do not leave a console on the taskbar.
+$action = New-ScheduledTaskAction -Execute $wscript `
+    -Argument ('//nologo "' + $launcher + '" "' + $scriptPath + '"')
 $repeat = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 4)
 
 $settings = New-ScheduledTaskSettingsSet `
@@ -93,7 +98,8 @@ if ($settings.WakeToRun) {
 # Еженедельный прогон ИИ без предфильтра (воскресенье 10:00), отчёт — в ALERT.
 $repassName = 'TenderBotRepass'
 $repassScript = Join-Path $PSScriptRoot 'task_run_repass.bat'
-$repassAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $repassScript + '"')
+$repassAction = New-ScheduledTaskAction -Execute $wscript `
+    -Argument ('//nologo "' + $launcher + '" "' + $repassScript + '"')
 $repassTrigger = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 `
     -DaysOfWeek Sunday -At '10:00'
 $repassSettings = New-ScheduledTaskSettingsSet `
