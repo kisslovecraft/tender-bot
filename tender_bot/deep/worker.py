@@ -295,7 +295,7 @@ class DeepWorker:
                     updates = notifier.get_updates(
                         offset=offset,
                         timeout=self.config.deep_worker_poll_timeout,
-                        allowed_updates=["callback_query"],
+                        allowed_updates=["callback_query", "message"],
                     )
                 except TelegramError as exc:
                     message = str(exc)
@@ -308,6 +308,8 @@ class DeepWorker:
                     self._stop.wait(5)
                     continue
 
+                if updates:
+                    log.info("Воркер: получено обновлений: %d", len(updates))
                 for update in updates:
                     update_id = int(update.get("update_id") or 0)
                     if update_id:
@@ -336,12 +338,28 @@ class DeepWorker:
     ) -> None:
         callback = update.get("callback_query")
         if not isinstance(callback, dict):
+            message = update.get("message")
+            if isinstance(message, dict):
+                chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+                log.info(
+                    "Воркер: message chat=%s thread=%s text=%r",
+                    chat.get("id"),
+                    message.get("message_thread_id"),
+                    str(message.get("text") or "")[:120],
+                )
             return
         callback_id = str(callback.get("id") or "")
         data = str(callback.get("data") or "")
         message = callback.get("message") if isinstance(callback.get("message"), dict) else {}
         chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
         chat_id = str(chat.get("id") or "")
+        log.info(
+            "Воркер: callback %s data=%s chat=%s thread=%s",
+            callback_id,
+            data,
+            chat_id,
+            message.get("message_thread_id"),
+        )
 
         if chat_id != str(self.config.telegram_chat_id):
             notifier.answer_callback_query(callback_id, "Недоступно")
@@ -364,6 +382,11 @@ class DeepWorker:
         message_date = int(message.get("date") or 0)
         max_age = self.config.deep_button_max_age_hours * 3600
         if message_date and time.time() - message_date > max_age:
+            log.warning(
+                "Воркер: кнопка %s устарела (%s ч)",
+                external_id,
+                self.config.deep_button_max_age_hours,
+            )
             notifier.answer_callback_query(
                 callback_id,
                 "Кнопка устарела: глубокий разбор доступен "
@@ -372,6 +395,7 @@ class DeepWorker:
             return
 
         if db.get_tender(source, external_id) is None:
+            log.warning("Воркер: тендер %s:%s не найден", source, external_id)
             notifier.answer_callback_query(
                 callback_id, "Тендер не найден в базе — обновите список."
             )

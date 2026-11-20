@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import time
 from pathlib import Path
@@ -180,7 +181,12 @@ class TelegramNotifier:
         if offset is not None:
             params["offset"] = int(offset)
         if allowed_updates is not None:
-            params["allowed_updates"] = allowed_updates
+            # Telegram expects a JSON-serialized array here. Passing a Python
+            # list makes requests emit repeated keys, and Telegram keeps only
+            # the last one (e.g. "message"), silently dropping callbacks.
+            params["allowed_updates"] = json.dumps(
+                list(allowed_updates), ensure_ascii=False
+            )
         try:
             response = self.session.get(
                 self.base_url + "/getUpdates",

@@ -355,7 +355,7 @@ def test_get_updates_uses_long_polling_params(monkeypatch):
     assert kwargs["params"] == {
         "timeout": 3,
         "offset": 5,
-        "allowed_updates": ["callback_query"],
+        "allowed_updates": '["callback_query"]',
     }
     assert kwargs["timeout"] == notifier.timeout + 3
 
