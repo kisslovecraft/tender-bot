@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from pathlib import Path
+from typing import Callable
 
 log = logging.getLogger(__name__)
 
@@ -83,3 +85,35 @@ class SingleInstanceLock:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.release()
+
+
+def wait_for_lock(
+    lock: SingleInstanceLock,
+    timeout: float,
+    interval: float = 5.0,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+    on_wait: Callable[[float], None] | None = None,
+) -> bool:
+    """Try to acquire ``lock``, retrying for up to ``timeout`` seconds.
+
+    ``timeout <= 0`` means a single non-blocking attempt. ``should_stop`` lets
+    a worker abandon the wait on shutdown; ``on_wait`` is called periodically
+    with the number of seconds already spent waiting.
+    """
+    started = time.monotonic()
+    deadline = started + max(0.0, timeout)
+    while True:
+        if lock.acquire():
+            return True
+        if should_stop is not None and should_stop():
+            return False
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        if on_wait is not None:
+            on_wait(now - started)
+        sleep_for = min(max(0.05, interval), max(0.0, deadline - now))
+        if sleep_for <= 0:
+            return False
+        time.sleep(sleep_for)

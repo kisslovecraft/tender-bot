@@ -97,7 +97,7 @@ def send_deep_result(
             message_thread_id=thread_id,
         )
     log.info(
-        "Telegram: глубокий разбор %s отправлен в ALERT (thread %s)",
+        "Telegram: глубокий разбор %s отправлен (thread %s)",
         result.tender.external_id,
-        thread_id,
+        thread_id or "general",
     )

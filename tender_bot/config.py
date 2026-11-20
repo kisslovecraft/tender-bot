@@ -8,6 +8,34 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Qwen used by the deep-analysis worker. The port is appended from DEEP_AI_URL,
+# so it is deliberately not part of the default argument list.
+DEFAULT_DEEP_LLAMA_ARGS = (
+    "serve",
+    "-hf",
+    "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-IQ4_XS",
+    "-ngl",
+    "all",
+    "-ncmoe",
+    "40",
+    "--moe-cache-mib",
+    "2048",
+    "-c",
+    "16384",
+    "-fa",
+    "on",
+    "-ctk",
+    "q8_0",
+    "-ctv",
+    "q8_0",
+    "-np",
+    "1",
+    "--spec-type",
+    "draft-mtp",
+    "--spec-draft-n-max",
+    "2",
+)
+
 
 def _bool(value: str | None, default: bool = False) -> bool:
     if value is None:
@@ -149,6 +177,25 @@ class Config:
     deep_alert_thread_id: int = 0
     deep_vision: bool = True
 
+    # Shared AI lock and the Telegram button worker. These have defaults so
+    # existing configs and tests keep working without new env variables.
+    ai_lock_wait_seconds: float = 3600.0
+    ai_lock_poll_seconds: float = 5.0
+    deep_autostart: bool = True
+    deep_stop_after_job: bool = True
+    deep_llama_executable: str = "llama"
+    deep_llama_args: tuple[str, ...] = DEFAULT_DEEP_LLAMA_ARGS
+    deep_llama_log: Path = field(
+        default_factory=lambda: ROOT / "logs" / "qwen_deep.log"
+    )
+    deep_start_timeout: float = 180.0
+    deep_lock_wait_seconds: float = 7200.0
+    deep_button_cooldown_minutes: int = 60
+    deep_button_max_age_hours: int = 12
+    deep_worker_poll_timeout: int = 25
+    deep_worker_queue_interval: float = 3.0
+    deep_job_stale_hours: int = 6
+
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> "Config":
         env_file = Path(env_path) if env_path else ROOT / "config.env"
@@ -261,6 +308,38 @@ class Config:
                 _int(os.getenv("TELEGRAM_ALERT_THREAD_ID"), 0),
             ),
             deep_vision=_bool(os.getenv("DEEP_VISION"), True),
+            ai_lock_wait_seconds=_float(
+                os.getenv("AI_LOCK_WAIT_SECONDS"), 3600.0
+            ),
+            ai_lock_poll_seconds=_float(os.getenv("AI_LOCK_POLL_SECONDS"), 5.0),
+            deep_autostart=_bool(os.getenv("DEEP_AUTOSTART"), True),
+            deep_stop_after_job=_bool(os.getenv("DEEP_STOP_AFTER_JOB"), True),
+            deep_llama_executable=(
+                os.getenv("DEEP_LLAMA_EXECUTABLE", "llama").strip() or "llama"
+            ),
+            deep_llama_args=(
+                _words(os.getenv("DEEP_LLAMA_ARGS")) or DEFAULT_DEEP_LLAMA_ARGS
+            ),
+            deep_llama_log=_path(
+                os.getenv("DEEP_LLAMA_LOG"), logs_dir / "qwen_deep.log"
+            ),
+            deep_start_timeout=_float(os.getenv("DEEP_START_TIMEOUT_SECONDS"), 180.0),
+            deep_lock_wait_seconds=_float(
+                os.getenv("DEEP_LOCK_WAIT_SECONDS"), 7200.0
+            ),
+            deep_button_cooldown_minutes=_int(
+                os.getenv("DEEP_BUTTON_COOLDOWN_MINUTES"), 60
+            ),
+            deep_button_max_age_hours=_int(
+                os.getenv("DEEP_BUTTON_MAX_AGE_HOURS"), 12
+            ),
+            deep_worker_poll_timeout=_int(
+                os.getenv("DEEP_WORKER_POLL_TIMEOUT"), 25
+            ),
+            deep_worker_queue_interval=_float(
+                os.getenv("DEEP_WORKER_QUEUE_INTERVAL"), 3.0
+            ),
+            deep_job_stale_hours=_int(os.getenv("DEEP_JOB_STALE_HOURS"), 6),
         )
 
     def validate(self) -> None:
@@ -350,6 +429,29 @@ class Config:
             raise ValueError("DEEP_NUM_PREDICT должен быть >= 200")
         if self.deep_alert_thread_id < 0:
             raise ValueError("DEEP_ALERT_THREAD_ID должен быть >= 0")
+        if self.ai_lock_wait_seconds < 0:
+            raise ValueError("AI_LOCK_WAIT_SECONDS должен быть >= 0")
+        if self.ai_lock_poll_seconds <= 0:
+            raise ValueError("AI_LOCK_POLL_SECONDS должен быть > 0")
+        if self.deep_start_timeout < 0:
+            raise ValueError("DEEP_START_TIMEOUT_SECONDS должен быть >= 0")
+        if self.deep_lock_wait_seconds < 0:
+            raise ValueError("DEEP_LOCK_WAIT_SECONDS должен быть >= 0")
+        if self.deep_button_cooldown_minutes < 0:
+            raise ValueError("DEEP_BUTTON_COOLDOWN_MINUTES должен быть >= 0")
+        if self.deep_button_max_age_hours < 1:
+            raise ValueError("DEEP_BUTTON_MAX_AGE_HOURS должен быть >= 1")
+        if self.deep_worker_poll_timeout < 0:
+            raise ValueError("DEEP_WORKER_POLL_TIMEOUT должен быть >= 0")
+        if self.deep_worker_queue_interval <= 0:
+            raise ValueError("DEEP_WORKER_QUEUE_INTERVAL должен быть > 0")
+        if self.deep_job_stale_hours < 1:
+            raise ValueError("DEEP_JOB_STALE_HOURS должен быть >= 1")
+        if self.deep_autostart:
+            if not self.deep_llama_executable:
+                raise ValueError("DEEP_LLAMA_EXECUTABLE не должен быть пустым")
+            if not self.deep_llama_args:
+                raise ValueError("DEEP_LLAMA_ARGS не должен быть пустым")
         if self.heartbeat_stale_hours < 1:
             raise ValueError("HEARTBEAT_STALE_HOURS должен быть >= 1")
         if not 0 <= self.ai_error_alert_rate <= 1:

@@ -14,6 +14,7 @@ class FakeNotifier:
     def __init__(self, fail: bool = False):
         self.sent: list[Tender] = []
         self.threads: list[int | None] = []
+        self.messages: list[tuple[str, int | None]] = []
         self.fail = fail
 
     def send_results(self, results, message_thread_id=None):
@@ -22,6 +23,10 @@ class FakeNotifier:
         self.sent.extend(result.tender for result in results)
         self.threads.extend([message_thread_id] * len(results))
         return list(results)
+
+    def send_message(self, text: str, message_thread_id: int | None = None):
+        self.messages.append((text, message_thread_id))
+        return {"message_id": 1}
 
 
 def make_tender(**overrides) -> Tender:
@@ -80,6 +85,7 @@ class FakeLifecycle:
 
 def test_run_once_stops_llm_lifecycle_after_success(config):
     service = TenderBotService.__new__(TenderBotService)
+    service.config = config
     service.llm_lifecycle = FakeLifecycle()
     service._run_once = lambda **kwargs: RunStats(results=1)
 
@@ -91,6 +97,7 @@ def test_run_once_stops_llm_lifecycle_after_success(config):
 
 def test_run_once_stops_llm_lifecycle_after_error(config):
     service = TenderBotService.__new__(TenderBotService)
+    service.config = config
     service.llm_lifecycle = FakeLifecycle()
     service._alert_cycle_exception = lambda exc: None
 
@@ -103,6 +110,24 @@ def test_run_once_stops_llm_lifecycle_after_error(config):
         service.run_once()
 
     assert service.llm_lifecycle.stopped == 1
+
+
+def test_run_once_skips_cycle_when_ai_is_busy(config, monkeypatch):
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = config
+    service.notifier = FakeNotifier()
+    service._run_once = lambda **kwargs: pytest.fail("cycle must not start")
+
+    monkeypatch.setattr(
+        "tender_bot.service.wait_for_lock", lambda *args, **kwargs: False
+    )
+
+    stats = service.run_once()
+
+    assert stats.skipped_reason
+    assert "занят" in stats.skipped_reason
+    assert service.notifier.messages
+    assert "занят" in service.notifier.messages[0][0].lower()
 
 
 def test_notify_result_sends_once_and_marks_notified(config, db):

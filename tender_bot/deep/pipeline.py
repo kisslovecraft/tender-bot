@@ -235,14 +235,22 @@ class DeepAnalyzer:
             self.send(result)
         return result
 
-    def send(self, result: DeepResult) -> None:
+    def send(self, result: DeepResult, *, thread_id: int | None = None) -> None:
+        """Send a deep report.
+
+        ``thread_id=None`` keeps the manual/CLI behaviour (ALERT thread).
+        ``thread_id=0`` deliberately sends to the chat's general thread; any
+        positive value targets a forum topic, e.g. the one where the button
+        was pressed.
+        """
         if self.notifier is None:
             raise DeepError("Telegram не настроен: нет notifier")
-        thread = getattr(self.config, "deep_alert_thread_id", 0) or getattr(
-            self.config, "telegram_alert_thread_id", 0
-        )
-        if not thread:
-            raise DeepError("Не задан ALERT thread_id для глубокого разбора")
+        if thread_id is None:
+            thread = getattr(self.config, "deep_alert_thread_id", 0) or getattr(
+                self.config, "telegram_alert_thread_id", 0
+            )
+        else:
+            thread = max(0, int(thread_id))
         from .notify import send_deep_result
 
         send_deep_result(self.notifier, result, thread_id=thread)

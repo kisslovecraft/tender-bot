@@ -95,11 +95,46 @@ CREATE TABLE IF NOT EXISTS deep_analyses (
 );
 """
 
+CREATE_DEEP_QUEUE = """
+CREATE TABLE IF NOT EXISTS deep_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL DEFAULT '',
+    message_id INTEGER NOT NULL DEFAULT 0,
+    thread_id INTEGER NOT NULL DEFAULT 0,
+    callback_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    verdict TEXT NOT NULL DEFAULT '',
+    report_path TEXT NOT NULL DEFAULT ''
+);
+"""
+
+CREATE_TELEGRAM_CALLBACKS = """
+CREATE TABLE IF NOT EXISTS telegram_callbacks (
+    callback_id TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    external_id TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT ''
+);
+"""
+
 INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_tenders_analyzed ON tenders(analyzed_at);
 CREATE INDEX IF NOT EXISTS idx_tenders_score ON tenders(ai_score);
 CREATE INDEX IF NOT EXISTS idx_tenders_notified ON tenders(notified_at);
 CREATE INDEX IF NOT EXISTS idx_tenders_last_seen ON tenders(last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_deep_queue_status ON deep_queue(status, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_deep_queue_active
+    ON deep_queue(source, external_id) WHERE status IN ('pending', 'running');
+CREATE INDEX IF NOT EXISTS idx_telegram_callbacks_received
+    ON telegram_callbacks(received_at);
 """
 
 REQUIRED_COLUMNS: dict[str, str] = {
@@ -169,6 +204,8 @@ class Database:
         self.conn.executescript(CREATE_STATE_TABLE)
         self.conn.executescript(CREATE_ICETRADE_CARDS)
         self.conn.executescript(CREATE_DEEP_TABLE)
+        self.conn.executescript(CREATE_DEEP_QUEUE)
+        self.conn.executescript(CREATE_TELEGRAM_CALLBACKS)
         self._ensure_columns()
         self.conn.executescript(INDEXES)
         self.conn.commit()
@@ -653,7 +690,246 @@ class Database:
             "deep_ok": scalar("SELECT COUNT(*) FROM deep_analyses WHERE error = ''"),
             "deep_errors": scalar("SELECT COUNT(*) FROM deep_analyses WHERE error != ''"),
             "deep_last_at": scalar("SELECT MAX(created_at) FROM deep_analyses"),
+            "deep_queued": scalar(
+                "SELECT COUNT(*) FROM deep_queue WHERE status = 'pending'"
+            ),
+            "deep_running": scalar(
+                "SELECT COUNT(*) FROM deep_queue WHERE status = 'running'"
+            ),
         }
+
+    # -- Telegram button queue -----------------------------------------------
+    def enqueue_deep_callback(
+        self,
+        *,
+        callback_id: str,
+        source: str,
+        external_id: str,
+        chat_id: str,
+        message_id: int,
+        thread_id: int,
+        cooldown_minutes: int = 60,
+    ) -> tuple[str, int | None]:
+        """Register a button click and enqueue a deep job atomically.
+
+        Returns ``(status, job_id)`` where status is one of ``queued``,
+        ``duplicate``, ``active`` or ``cooldown``. The callback id is stored
+        even when the click is rejected, so a Telegram retry cannot create a
+        second job.
+        """
+        now = now_iso()
+        # Never leave an implicit transaction open before BEGIN IMMEDIATE.
+        self.conn.commit()
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            cursor = self.conn.execute(
+                """
+                INSERT OR IGNORE INTO telegram_callbacks (
+                    callback_id, received_at, source, external_id, action
+                ) VALUES (?, ?, ?, ?, 'deep')
+                """,
+                (callback_id, now, source, external_id),
+            )
+            if cursor.rowcount == 0:
+                self.conn.rollback()
+                return "duplicate", None
+
+            active = self.conn.execute(
+                """
+                SELECT id FROM deep_queue
+                WHERE source = ? AND external_id = ?
+                  AND status IN ('pending', 'running')
+                ORDER BY id LIMIT 1
+                """,
+                (source, external_id),
+            ).fetchone()
+            if active is not None:
+                self.conn.commit()
+                return "active", int(active["id"])
+
+            if cooldown_minutes > 0:
+                cutoff = (
+                    datetime.now() - timedelta(minutes=cooldown_minutes)
+                ).isoformat(timespec="seconds")
+                recent = self.conn.execute(
+                    """
+                    SELECT id FROM deep_queue
+                    WHERE source = ? AND external_id = ? AND status = 'done'
+                      AND finished_at IS NOT NULL AND finished_at >= ?
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (source, external_id, cutoff),
+                ).fetchone()
+                if recent is None:
+                    recent = self.conn.execute(
+                        """
+                        SELECT 1 FROM deep_analyses
+                        WHERE source = ? AND external_id = ?
+                          AND (error IS NULL OR error = '')
+                          AND created_at >= ?
+                        LIMIT 1
+                        """,
+                        (source, external_id, cutoff),
+                    ).fetchone()
+                if recent is not None:
+                    self.conn.commit()
+                    return "cooldown", None
+
+            cursor = self.conn.execute(
+                """
+                INSERT INTO deep_queue (
+                    source, external_id, chat_id, message_id, thread_id,
+                    callback_id, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    source,
+                    external_id,
+                    str(chat_id),
+                    int(message_id),
+                    int(thread_id),
+                    callback_id,
+                    now,
+                ),
+            )
+            self.conn.commit()
+            return "queued", int(cursor.lastrowid)
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def next_deep_job(self) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM deep_queue WHERE status = 'pending' ORDER BY id LIMIT 1"
+        ).fetchone()
+        return dict(row) if row else None
+
+    def claim_deep_job(self, job_id: int) -> bool:
+        cursor = self.conn.execute(
+            """
+            UPDATE deep_queue
+            SET status = 'running', started_at = ?, attempts = attempts + 1
+            WHERE id = ? AND status = 'pending'
+            """,
+            (now_iso(), int(job_id)),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def requeue_deep_job(self, job_id: int) -> None:
+        """Return a claimed job to the queue after a clean worker shutdown."""
+        self.conn.execute(
+            """
+            UPDATE deep_queue
+            SET status = 'pending', started_at = NULL
+            WHERE id = ? AND status = 'running'
+            """,
+            (int(job_id),),
+        )
+        self.conn.commit()
+
+    def finish_deep_job(
+        self,
+        job_id: int,
+        status: str,
+        *,
+        error: str = "",
+        verdict: str = "",
+        report_path: str = "",
+    ) -> None:
+        self.conn.execute(
+            """
+            UPDATE deep_queue
+            SET status = ?, finished_at = ?, error = ?, verdict = ?, report_path = ?
+            WHERE id = ?
+            """,
+            (
+                status,
+                now_iso(),
+                error,
+                verdict,
+                report_path,
+                int(job_id),
+            ),
+        )
+        self.conn.commit()
+
+    def get_deep_job(self, job_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM deep_queue WHERE id = ?", (int(job_id),)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def active_deep_job(self, source: str, external_id: str) -> dict | None:
+        row = self.conn.execute(
+            """
+            SELECT * FROM deep_queue
+            WHERE source = ? AND external_id = ?
+              AND status IN ('pending', 'running')
+            ORDER BY id LIMIT 1
+            """,
+            (source, external_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def latest_deep_job(self, source: str, external_id: str) -> dict | None:
+        row = self.conn.execute(
+            """
+            SELECT * FROM deep_queue
+            WHERE source = ? AND external_id = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (source, external_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def deep_queue_position(self, job_id: int) -> int:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) FROM deep_queue
+            WHERE status = 'pending' AND id <= ?
+            """,
+            (int(job_id),),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def recover_stale_deep_jobs(self, max_age_hours: int = 6) -> int:
+        """Mark jobs left in ``running`` by a crashed worker as failed."""
+        cutoff = (
+            datetime.now() - timedelta(hours=max_age_hours)
+        ).isoformat(timespec="seconds")
+        cursor = self.conn.execute(
+            """
+            UPDATE deep_queue
+            SET status = 'error', finished_at = ?,
+                error = 'задача прервана: worker перезапущен'
+            WHERE status = 'running'
+              AND (started_at IS NULL OR started_at < ?)
+            """,
+            (now_iso(), cutoff),
+        )
+        self.conn.commit()
+        return cursor.rowcount
+
+    def cleanup_deep_state(self, retention_days: int = 30) -> int:
+        """Remove old finished jobs and callback ids."""
+        cutoff = (
+            datetime.now() - timedelta(days=retention_days)
+        ).isoformat(timespec="seconds")
+        jobs = self.conn.execute(
+            """
+            DELETE FROM deep_queue
+            WHERE status IN ('done', 'error') AND finished_at IS NOT NULL
+              AND finished_at < ?
+            """,
+            (cutoff,),
+        ).rowcount
+        callbacks = self.conn.execute(
+            "DELETE FROM telegram_callbacks WHERE received_at < ?",
+            (cutoff,),
+        ).rowcount
+        self.conn.commit()
+        return max(0, jobs) + max(0, callbacks)
 
     def get_stats(self) -> dict[str, int | str | None]:
         def scalar(sql: str, params: tuple = ()):

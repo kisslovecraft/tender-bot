@@ -21,6 +21,44 @@ def _escape(value: object) -> str:
     return html.escape(str(value or ""), quote=True)
 
 
+def _callback_data(prefix: str, source: str, external_id: str) -> str | None:
+    value = f"{prefix}:{source}:{external_id}"
+    # Telegram limits callback_data to 64 bytes.
+    return value if len(value.encode("utf-8")) <= 64 else None
+
+
+def deep_callback_data(source: str, external_id: str) -> str | None:
+    return _callback_data("deep", source, external_id)
+
+
+def deep_status_callback_data(source: str, external_id: str) -> str | None:
+    return _callback_data("deep_status", source, external_id)
+
+
+def deep_keyboard(
+    source: str, external_id: str, *, with_status: bool = False
+) -> dict | None:
+    """Inline keyboard for a tender message.
+
+    ``with_status`` adds a second button that reports the queue/job state; it
+    is used after the first click so the user can follow the job without
+    spamming the analysis button.
+    """
+    data = deep_callback_data(source, external_id)
+    if data is None:
+        return None
+    rows: list[list[dict[str, str]]] = [
+        [{"text": "🔎 Глубокий анализ", "callback_data": data}]
+    ]
+    if with_status:
+        status_data = deep_status_callback_data(source, external_id)
+        if status_data is not None:
+            rows.append(
+                [{"text": "📊 Статус разбора", "callback_data": status_data}]
+            )
+    return {"inline_keyboard": rows}
+
+
 class TelegramNotifier:
     def __init__(self, token: str, chat_id: str, timeout: float = 30.0):
         self.token = token
@@ -39,7 +77,12 @@ class TelegramNotifier:
             raise TelegramError(f"Telegram getMe: {data.get('description', 'неизвестная ошибка')}")
         return data.get("result", {})
 
-    def send_message(self, text: str, message_thread_id: int | None = None) -> None:
+    def send_message(
+        self,
+        text: str,
+        message_thread_id: int | None = None,
+        reply_markup: dict | None = None,
+    ) -> dict | None:
         payload: dict = {
             "chat_id": self.chat_id,
             "text": text,
@@ -48,9 +91,10 @@ class TelegramNotifier:
         }
         if message_thread_id:
             payload["message_thread_id"] = message_thread_id
-        last_error = self._post_with_retry("/sendMessage", json=payload)
-        if last_error:
-            raise TelegramError(f"не удалось отправить сообщение: {last_error}")
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        result = self._call("/sendMessage", payload)
+        return result if isinstance(result, dict) else None
 
     def send_document(
         self, path: Path, caption: str = "", message_thread_id: int | None = None
@@ -85,14 +129,14 @@ class TelegramNotifier:
                 str(data.get("description", "неизвестная ошибка"))
             )
 
-    def _post_with_retry(self, path: str, json: dict) -> str:
-        """POST JSON with retries; returns empty string on success, else last error."""
+    def _call(self, path: str, payload: dict) -> dict:
+        """POST a Bot API method; return ``result`` or raise TelegramError."""
         last_error = ""
         for attempt in range(1, 4):
             try:
                 response = self.session.post(
                     self.base_url + path,
-                    json=json,
+                    json=payload,
                     timeout=self.timeout,
                 )
                 data = response.json()
@@ -114,15 +158,88 @@ class TelegramNotifier:
 
             if not data.get("ok"):
                 last_error = str(data.get("description", "неизвестная ошибка"))
-                log.warning("Telegram отклонил сообщение: %s", last_error)
+                log.warning("Telegram отклонил %s: %s", path, last_error)
                 if response.status_code >= 500:
                     time.sleep(min(5, attempt * 2))
                     continue
-                break
+                raise TelegramError(last_error)
 
-            return ""
+            result = data.get("result")
+            return result if isinstance(result, dict) else {}
 
-        return last_error
+        raise TelegramError(last_error or "не удалось выполнить запрос Telegram")
+
+    def get_updates(
+        self,
+        offset: int | None = None,
+        timeout: int = 25,
+        allowed_updates: list[str] | None = None,
+    ) -> list[dict]:
+        """Long-poll ``getUpdates`` (used by the local button worker)."""
+        params: dict = {"timeout": max(0, int(timeout))}
+        if offset is not None:
+            params["offset"] = int(offset)
+        if allowed_updates is not None:
+            params["allowed_updates"] = allowed_updates
+        try:
+            response = self.session.get(
+                self.base_url + "/getUpdates",
+                params=params,
+                timeout=self.timeout + max(0, int(timeout)),
+            )
+            data = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise TelegramError(f"Telegram getUpdates: {exc}") from exc
+        if not data.get("ok"):
+            description = str(data.get("description", "неизвестная ошибка"))
+            if response.status_code == 409 or "webhook" in description.lower():
+                raise TelegramError(f"webhook активен: {description}")
+            raise TelegramError(f"Telegram getUpdates: {description}")
+        result = data.get("result")
+        return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
+
+    def delete_webhook(self, drop_pending_updates: bool = False) -> None:
+        self._call(
+            "/deleteWebhook",
+            {"drop_pending_updates": bool(drop_pending_updates)},
+        )
+
+    def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: str = "",
+        show_alert: bool = False,
+    ) -> None:
+        payload: dict = {"callback_query_id": str(callback_query_id)}
+        if text:
+            payload["text"] = text[:200]
+        if show_alert:
+            payload["show_alert"] = True
+        try:
+            self._call("/answerCallbackQuery", payload)
+        except TelegramError as exc:
+            log.warning("Telegram: не удалось ответить на callback: %s", exc)
+
+    def edit_message_reply_markup(
+        self,
+        chat_id: str | int,
+        message_id: int,
+        reply_markup: dict | None = None,
+    ) -> bool:
+        payload: dict = {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        try:
+            self._call("/editMessageReplyMarkup", payload)
+            return True
+        except TelegramError as exc:
+            if "not modified" in str(exc).lower():
+                return False
+            log.warning("Telegram: не удалось обновить кнопки: %s", exc)
+            return False
 
     def _post_file(
         self, path: str, *, files: dict, data: dict
@@ -190,10 +307,13 @@ class TelegramNotifier:
         for result in results:
             try:
                 text = self._format_result(result)
-                if message_thread_id:
-                    self.send_message(text, message_thread_id)
-                else:
-                    self.send_message(text)
+                self.send_message(
+                    text,
+                    message_thread_id,
+                    reply_markup=deep_keyboard(
+                        result.tender.source, result.tender.external_id
+                    ),
+                )
                 sent.append(result)
                 log.info(
                     "Telegram: отправлен %s (%d/10%s) %s",

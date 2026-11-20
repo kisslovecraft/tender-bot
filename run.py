@@ -12,8 +12,10 @@ from tender_bot.config import Config
 from tender_bot.db import Database
 from tender_bot.deep.llm import DeepLLM
 from tender_bot.deep.pipeline import DeepAnalyzer, DeepError
+from tender_bot.deep.qwen import QwenLifecycle
+from tender_bot.deep.worker import DeepWorker
 from tender_bot.health import HealthMonitor, format_status
-from tender_bot.lock import SingleInstanceLock
+from tender_bot.lock import SingleInstanceLock, wait_for_lock
 from tender_bot.logging_setup import setup_logging
 from tender_bot.service import RunStats, TenderBotService, funnel_lines
 from tender_bot.telegram import TelegramError, TelegramNotifier
@@ -33,6 +35,8 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--status", action="store_true", help="показать состояние циклов и heartbeat")
     mode.add_argument("--test-telegram", action="store_true", help="отправить тестовое сообщение в Telegram")
     mode.add_argument("--deep", action="store_true", help="глубокий финансовый и юридический разбор тендеров")
+    mode.add_argument("--worker", action="store_true", help="локальный воркер кнопок Telegram (работает постоянно)")
+    mode.add_argument("--worker-once", action="store_true", help="обработать одну задачу из очереди кнопок и выйти")
 
     parser.add_argument("--deep-id", action="append", default=[], metavar="ID", help="ID тендера для глубокого разбора (можно несколько)")
     parser.add_argument("--deep-pending", action="store_true", help="разобрать все подходящие тендеры без глубокого разбора")
@@ -42,6 +46,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--deep-allow-any-model", action="store_true", help="не проверять, что загружен Qwen")
     parser.add_argument("--deep-include-expired", action="store_true", help="включить просроченные тендеры")
     parser.add_argument("--deep-url", default=None, help="URL llama-server для глубокого разбора (например, http://127.0.0.1:8080)")
+    parser.add_argument("--deep-no-autostart", action="store_true", help="не запускать Qwen автоматически для --deep")
     parser.add_argument("--deep-no-fetch-detail", action="store_true", help="не догружать карточку тендера перед разбором")
     parser.add_argument("--deep-no-cleanup", action="store_true", help="не удалять старые папки документов")
 
@@ -62,6 +67,8 @@ def _print_stats(stats: RunStats) -> None:
     print()
     print("=" * 64)
     print(f"Готово за {stats.duration_sec / 60:.1f} мин")
+    if stats.skipped_reason:
+        print(f"- Пропуск: {stats.skipped_reason}")
     for line in funnel_lines(stats):
         print(f"- {line}")
     if stats.report_paths is not None:
@@ -82,6 +89,16 @@ def _run_stats(config: Config) -> int:
         print(f"Отправлено в Telegram: {stats['notified']}")
         print(f"Ошибок анализа: {stats['errors']}")
         print(f"Последний анализ: {stats['last_analyzed_at'] or '—'}")
+        print(
+            "Глубокие разборы: "
+            f"{stats.get('deep_ok', 0)} из {stats.get('deep_total', 0)}"
+            f", ошибок {stats.get('deep_errors', 0)}"
+        )
+        print(
+            "Очередь глубоких разборов: "
+            f"{stats.get('deep_queued', 0)} в ожидании, "
+            f"{stats.get('deep_running', 0)} выполняется"
+        )
         return 0
     finally:
         db.close()
@@ -203,6 +220,44 @@ def _run_service(config: Config, args: argparse.Namespace) -> int:
         lock.release()
 
 
+def _run_worker(config: Config, args: argparse.Namespace) -> int:
+    if not config.telegram_enabled:
+        print("Telegram отключён в config.env (TELEGRAM_ENABLED=false).")
+        return 1
+    if not config.telegram_bot_token or not config.telegram_chat_id:
+        print("Не заданы TELEGRAM_BOT_TOKEN и/или TELEGRAM_CHAT_ID.")
+        return 1
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    lock = SingleInstanceLock(config.data_dir / "worker.lock")
+    if not lock.acquire():
+        pid = lock.holder_pid() or "?"
+        print(f"Воркер уже запущен (PID {pid}).")
+        return 0 if args.worker_once else 2
+
+    worker: DeepWorker | None = None
+    try:
+        worker = DeepWorker(config)
+        if args.worker_once:
+            processed = worker.run_once()
+            if processed:
+                print("Обработана одна задача из очереди.")
+            else:
+                print("Очередь глубоких разборов пуста.")
+            return 0
+        worker.run_forever()
+        return 0
+    except (DeepError, LocalAIError, TelegramError) as exc:
+        print(f"Ошибка воркера: {exc}")
+        return 1
+    except Exception:
+        log.exception("Критическая ошибка воркера")
+        return 1
+    finally:
+        if worker is not None:
+            worker.close()
+        lock.release()
+
+
 def _build_deep_llm(config: Config, args: argparse.Namespace) -> DeepLLM:
     return DeepLLM(
         config,
@@ -230,20 +285,43 @@ def _run_deep(config: Config, args: argparse.Namespace) -> int:
         args.deep_pending = True
 
     config.data_dir.mkdir(parents=True, exist_ok=True)
+
+    # The shared AI lock is taken first, then the deep-only lock. The regular
+    # cycle uses the same ai.lock, so a deep run never overlaps with it.
+    ai_lock = SingleInstanceLock(config.data_dir / "ai.lock")
+    last_wait_log = {"at": 0.0}
+
+    def on_ai_wait(waited: float) -> None:
+        if waited - last_wait_log["at"] >= 60:
+            last_wait_log["at"] = waited
+            print(f"ИИ занят, жду освобождения ({waited / 60:.0f} мин)...")
+
+    if not wait_for_lock(
+        ai_lock,
+        timeout=config.ai_lock_wait_seconds,
+        interval=config.ai_lock_poll_seconds,
+        on_wait=on_ai_wait,
+    ):
+        print(
+            "ИИ занят общим анализом дольше "
+            f"{config.ai_lock_wait_seconds / 60:.0f} мин. Попробуйте позже."
+        )
+        return 2
+
     lock = SingleInstanceLock(config.data_dir / "deep.lock")
     if not lock.acquire():
+        ai_lock.release()
         print(f"Глубокий разбор уже идёт (PID {lock.holder_pid() or '?'}).")
         return 2
 
-    bot_lock = SingleInstanceLock(config.data_dir / "bot.lock")
-    if not bot_lock.acquire():
-        print(
-            "Внимание: основной бот сейчас работает. Если он использует тот же "
-            "llama-server, глубокий разбор будет ждать/мешать. Лучше остановить бота "
-            "или указать отдельный --deep-url."
-        )
-    else:
-        bot_lock.release()
+    qwen = QwenLifecycle(
+        config,
+        url=args.deep_url,
+        allow_autostart=(
+            not args.deep_no_autostart and args.deep_url is None
+        ),
+    )
+    qwen_started = False
 
     db = Database(config.db_path)
     notifier = (
@@ -254,6 +332,7 @@ def _run_deep(config: Config, args: argparse.Namespace) -> int:
     analyzer: DeepAnalyzer | None = None
     try:
         db.init()
+        qwen_started = qwen.ensure_running()
         llm = _build_deep_llm(config, args)
         analyzer = DeepAnalyzer(
             config,
@@ -323,8 +402,11 @@ def _run_deep(config: Config, args: argparse.Namespace) -> int:
             analyzer.close()
         if notifier is not None:
             notifier.close()
+        if qwen_started:
+            qwen.stop()
         db.close()
         lock.release()
+        ai_lock.release()
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -349,6 +431,8 @@ def _main(argv: list[str] | None = None) -> int:
             args.status,
             args.test_telegram,
             args.deep,
+            args.worker,
+            args.worker_once,
         ]
     ):
         args.once = True
@@ -375,6 +459,8 @@ def _main(argv: list[str] | None = None) -> int:
         return _run_test_telegram(config)
     if args.check:
         return _run_check(config)
+    if args.worker or args.worker_once:
+        return _run_worker(config, args)
     if args.deep:
         return _run_deep(config, args)
     if args.repass:

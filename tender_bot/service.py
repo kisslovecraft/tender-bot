@@ -23,6 +23,7 @@ from .digest import (
 )
 from .health import HealthMonitor
 from .http import HttpClient
+from .lock import SingleInstanceLock, wait_for_lock
 from .models import Analysis, Tender, TenderResult
 from .report import (
     ReportPaths,
@@ -83,6 +84,7 @@ class RunStats:
     model: str = ""
     errors: list[dict[str, str]] = field(default_factory=list)
     report_paths: ReportPaths | None = None
+    skipped_reason: str = ""
 
     def as_report_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +117,7 @@ class RunStats:
             "duration_sec": self.duration_sec,
             "model": self.model,
             "errors": self.errors,
+            "skipped_reason": self.skipped_reason,
         }
 
 
@@ -456,6 +459,54 @@ class TenderBotService:
                 reason,
             )
 
+    def _wait_for_ai(self, *, reason: str) -> SingleInstanceLock | None:
+        """Take the shared AI lock, waiting for a running deep analysis.
+
+        The regular cycle must not interrupt a deep job. It waits up to
+        ``AI_LOCK_WAIT_SECONDS`` (60 minutes by default) and skips the cycle
+        when the lock is still busy.
+        """
+        lock = SingleInstanceLock(self.config.data_dir / "ai.lock")
+        last_log = {"at": 0.0}
+
+        def on_wait(waited: float) -> None:
+            if waited - last_log["at"] >= 60:
+                last_log["at"] = waited
+                log.info(
+                    "%s: ИИ занят, жду %.0f мин", reason, waited / 60
+                )
+
+        if wait_for_lock(
+            lock,
+            timeout=self.config.ai_lock_wait_seconds,
+            interval=self.config.ai_lock_poll_seconds,
+            on_wait=on_wait,
+        ):
+            return lock
+
+        waited_min = self.config.ai_lock_wait_seconds / 60
+        log.warning(
+            "%s: ИИ занят дольше %.0f мин, цикл пропущен", reason, waited_min
+        )
+        self._alert_ai_busy(reason, waited_min)
+        return None
+
+    def _alert_ai_busy(self, reason: str, waited_min: float) -> None:
+        if self.notifier is None:
+            return
+        text = (
+            "⏳ <b>Анализ пропущен: ИИ занят</b>\n\n"
+            f"Причина: {html.escape(reason)}\n"
+            "Глубокий разбор по кнопке не был прерван. "
+            f"Ожидание {waited_min:.0f} мин истекло, цикл перенесён "
+            "на следующее расписание."
+        )
+        thread = self.config.telegram_alert_thread_id or None
+        try:
+            self.notifier.send_message(text, message_thread_id=thread)
+        except TelegramError as exc:
+            log.error("Не удалось отправить алерт о занятом ИИ: %s", exc)
+
     def run_once(
         self,
         force: bool = False,
@@ -463,6 +514,14 @@ class TenderBotService:
         limit: int | None = None,
         open_report_after: bool = False,
     ) -> RunStats:
+        lock = self._wait_for_ai(reason="Общий анализ")
+        if lock is None:
+            return RunStats(
+                skipped_reason=(
+                    "ИИ занят глубоким разбором дольше "
+                    f"{self.config.ai_lock_wait_seconds / 60:.0f} мин"
+                )
+            )
         try:
             return self._run_once(
                 force=force,
@@ -479,8 +538,25 @@ class TenderBotService:
             lifecycle = getattr(self, "llm_lifecycle", None)
             if lifecycle is not None:
                 lifecycle.stop()
+            lock.release()
 
     def repass_no_prefilter(
+        self,
+        alert_to_telegram: bool = False,
+        limit: int | None = None,
+    ) -> tuple[int, list[dict[str, object]]]:
+        lock = self._wait_for_ai(reason="Прогон без предфильтра")
+        if lock is None:
+            return 0, []
+        try:
+            return self._repass_no_prefilter(
+                alert_to_telegram=alert_to_telegram,
+                limit=limit,
+            )
+        finally:
+            lock.release()
+
+    def _repass_no_prefilter(
         self,
         alert_to_telegram: bool = False,
         limit: int | None = None,
