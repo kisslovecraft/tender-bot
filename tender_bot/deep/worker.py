@@ -295,7 +295,7 @@ class DeepWorker:
                     updates = notifier.get_updates(
                         offset=offset,
                         timeout=self.config.deep_worker_poll_timeout,
-                        allowed_updates=["callback_query", "message"],
+                        allowed_updates=["callback_query"],
                     )
                 except TelegramError as exc:
                     message = str(exc)
