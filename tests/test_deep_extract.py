@@ -6,6 +6,31 @@ from pathlib import Path
 from tender_bot.deep.extract import extract_all, extract_document
 
 
+def test_extract_all_prioritizes_estimate_and_defect_documents(
+    tmp_path: Path,
+) -> None:
+    names = {
+        "01_zoi--na-jetp.docx": "Заявка на участие",
+        "02_tz-m.gorkogo.pdf.txt": "Техническое задание",
+        "03_defektnyjj-akt.pdf.txt": "Дефектный акт",
+        "04_smeta-m.gorkogo.pdf.txt": "Смета работ",
+    }
+    documents = []
+    for name, text in names.items():
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        documents.append({"name": name, "path": str(path)})
+
+    results = extract_all(documents)
+
+    assert [item.name for item in results] == [
+        "04_smeta-m.gorkogo.pdf.txt",
+        "03_defektnyjj-akt.pdf.txt",
+        "02_tz-m.gorkogo.pdf.txt",
+        "01_zoi--na-jetp.docx",
+    ]
+
+
 def _write_docx(path: Path, text: str = "Песок строительный") -> None:
     xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

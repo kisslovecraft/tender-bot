@@ -148,10 +148,18 @@ class DeepAnalyzer:
             max_total_chars=getattr(self.config, "deep_max_total_chars", 24000),
             ocr=OCRSettings(
                 enabled=bool(getattr(self.config, "deep_ocr", True)),
+                engine=str(getattr(self.config, "deep_ocr_engine", "auto")),
                 max_pages=int(getattr(self.config, "deep_ocr_max_pages", 12)),
-                dpi=int(getattr(self.config, "deep_ocr_dpi", 200)),
+                dpi=int(getattr(self.config, "deep_ocr_dpi", 300)),
                 languages=tuple(
                     getattr(self.config, "deep_ocr_languages", ("ru", "en-US"))
+                ),
+                psm=int(getattr(self.config, "deep_ocr_psm", 3)),
+                tesseract_exe=str(
+                    getattr(self.config, "deep_tesseract_exe", "")
+                ),
+                tessdata_dir=getattr(
+                    self.config, "deep_tessdata_dir", None
                 ),
             ),
         )

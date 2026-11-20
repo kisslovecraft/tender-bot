@@ -98,3 +98,14 @@ def test_validate_rejects_invalid_health_settings(config):
         replace(config, listing_drop_ratio=0).validate()
     with pytest.raises(ValueError, match="LISTING_DROP_MIN_BASELINE"):
         replace(config, listing_drop_min_baseline=0).validate()
+
+
+def test_validate_rejects_invalid_ocr_settings(config):
+    with pytest.raises(ValueError, match="DEEP_OCR_ENGINE"):
+        replace(config, deep_ocr_engine="magic").validate()
+    with pytest.raises(ValueError, match="DEEP_OCR_PSM"):
+        replace(config, deep_ocr_psm=14).validate()
+    with pytest.raises(ValueError, match="DEEP_OCR_MAX_PAGES"):
+        replace(config, deep_ocr_max_pages=0).validate()
+    with pytest.raises(ValueError, match="DEEP_OCR_DPI"):
+        replace(config, deep_ocr_dpi=20).validate()

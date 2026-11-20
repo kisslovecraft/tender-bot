@@ -40,6 +40,28 @@ SUPPORTED_EXTENSIONS = (
 
 VisionCallback = Callable[[Path], str]
 
+# Documents that drive the money/legal decision are extracted first, so a long
+# application form cannot consume the shared character budget before the
+# estimate or the defect act is read.
+_PRIORITY_PATTERNS = (
+    (re.compile(r"смет|smet|расч[её]т|raschet|калькул", re.IGNORECASE), 0),
+    (re.compile(r"дефект|defekt", re.IGNORECASE), 1),
+    (re.compile(r"техническ|задани|(^|[^a-zа-я])(тз|tz)([^a-zа-я]|$)", re.IGNORECASE), 2),
+    (re.compile(r"договор|contract", re.IGNORECASE), 3),
+    (re.compile(r"заявк|зои|zoi|извещ", re.IGNORECASE), 4),
+)
+
+
+def document_priority(document: dict) -> int:
+    """Lower number means the document is more important for analysis."""
+    name = str(document.get("name") or "")
+    if not name:
+        name = Path(str(document.get("path") or "")).name
+    for pattern, score in _PRIORITY_PATTERNS:
+        if pattern.search(name):
+            return score
+    return 5
+
 
 @dataclass
 class ExtractedDocument:
@@ -238,6 +260,21 @@ def _binary_text(path: Path) -> str:
 def _pdf_text(
     path: Path, ocr: OCRSettings | None = None
 ) -> tuple[str, int, str]:
+    settings = ocr if ocr is not None else OCRSettings()
+    try:
+        from .pdf_reader import read_pdf
+
+        result = read_pdf(path, settings)
+        if result.pages:
+            return result.text, result.pages, result.note
+    except Exception as exc:  # noqa: BLE001 - fall back to the pypdf reader
+        log.warning("Умное чтение PDF не сработало для %s: %s", path.name, exc)
+    return _pypdf_text(path, settings)
+
+
+def _pypdf_text(
+    path: Path, settings: OCRSettings
+) -> tuple[str, int, str]:
     from pypdf import PdfReader  # type: ignore[import-not-found]
 
     reader = PdfReader(str(path))
@@ -249,7 +286,6 @@ def _pdf_text(
             log.warning("PDF %s: не удалось извлечь страницу: %s", path.name, exc)
     text = _clean_text("\n\n".join(pages))
     note = "pypdf"
-    settings = ocr if ocr is not None else OCRSettings()
     if len(text) < MIN_PDF_TEXT_CHARS:
         text, note = _ocr_pdf_text(path, text, settings)
     return text, len(reader.pages), note
@@ -328,11 +364,11 @@ def _image_text(
         note_parts.append(f"размер не определён: {exc}")
     if settings.enabled:
         try:
-            text = _clean_text(ocr_image(path, languages=settings.languages))
+            text = _clean_text(ocr_image(path, settings=settings))
             if text.strip():
-                note_parts.append("OCR Windows")
+                note_parts.append("OCR")
                 return text, "; ".join(note_parts)
-            note_parts.append("OCR Windows: текст не найден")
+            note_parts.append("OCR: текст не найден")
         except Exception as exc:  # noqa: BLE001 - OCR is best effort
             note_parts.append(f"OCR не сработал: {exc}")
     if vision is None:
@@ -441,6 +477,8 @@ def extract_document(
         elif suffix == ".pdf":
             text, pages, note = _pdf_text(path, settings)
             text, truncated = _truncate(text, max_chars)
+            if truncated and "обрезан" not in note:
+                note = (note + "; текст обрезан").strip("; ")
             return ExtractedDocument(
                 name=name,
                 path=str(path),
@@ -511,7 +549,8 @@ def extract_all(
 ) -> list[ExtractedDocument]:
     results: list[ExtractedDocument] = []
     total = 0
-    for document in documents:
+    ordered = sorted(documents, key=document_priority)
+    for document in ordered:
         path_value = str(document.get("path") or "")
         if not path_value:
             results.append(

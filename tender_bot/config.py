@@ -177,9 +177,15 @@ class Config:
     deep_alert_thread_id: int = 0
     deep_vision: bool = True
     deep_ocr: bool = True
+    deep_ocr_engine: str = "auto"
     deep_ocr_max_pages: int = 12
-    deep_ocr_dpi: int = 200
+    deep_ocr_dpi: int = 300
     deep_ocr_languages: tuple[str, ...] = ("ru", "en-US")
+    deep_ocr_psm: int = 3
+    deep_tesseract_exe: str = ""
+    deep_tessdata_dir: Path = field(
+        default_factory=lambda: ROOT / "data" / "tessdata"
+    )
 
     # Shared AI lock and the Telegram button worker. These have defaults so
     # existing configs and tests keep working without new env variables.
@@ -313,10 +319,18 @@ class Config:
             ),
             deep_vision=_bool(os.getenv("DEEP_VISION"), True),
             deep_ocr=_bool(os.getenv("DEEP_OCR"), True),
+            deep_ocr_engine=(
+                os.getenv("DEEP_OCR_ENGINE", "auto").strip().lower() or "auto"
+            ),
             deep_ocr_max_pages=_int(os.getenv("DEEP_OCR_MAX_PAGES"), 12),
-            deep_ocr_dpi=_int(os.getenv("DEEP_OCR_DPI"), 200),
+            deep_ocr_dpi=_int(os.getenv("DEEP_OCR_DPI"), 300),
             deep_ocr_languages=(
                 tuple(_list(os.getenv("DEEP_OCR_LANGUAGES"))) or ("ru", "en-US")
+            ),
+            deep_ocr_psm=_int(os.getenv("DEEP_OCR_PSM"), 3),
+            deep_tesseract_exe=os.getenv("DEEP_TESSERACT_EXE", "").strip(),
+            deep_tessdata_dir=_path(
+                os.getenv("DEEP_TESSDATA_DIR"), data_dir / "tessdata"
             ),
             ai_lock_wait_seconds=_float(
                 os.getenv("AI_LOCK_WAIT_SECONDS"), 3600.0
@@ -445,6 +459,13 @@ class Config:
             raise ValueError("DEEP_OCR_DPI должен быть от 50 до 600")
         if self.deep_ocr and not self.deep_ocr_languages:
             raise ValueError("DEEP_OCR_LANGUAGES не должен быть пустым")
+        if self.deep_ocr_engine not in {"auto", "tesseract", "windows"}:
+            raise ValueError(
+                "DEEP_OCR_ENGINE должен быть auto, tesseract или windows; "
+                f"получено: {self.deep_ocr_engine!r}"
+            )
+        if not 0 <= self.deep_ocr_psm <= 13:
+            raise ValueError("DEEP_OCR_PSM должен быть от 0 до 13")
         if self.ai_lock_wait_seconds < 0:
             raise ValueError("AI_LOCK_WAIT_SECONDS должен быть >= 0")
         if self.ai_lock_poll_seconds <= 0:
