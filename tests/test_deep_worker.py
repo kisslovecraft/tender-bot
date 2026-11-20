@@ -118,6 +118,14 @@ class FakeAnalyzer:
         self.closed = True
 
 
+class ProgressAnalyzer(FakeAnalyzer):
+    def analyze(self, external_id: str, **kwargs) -> DeepResult:
+        callback = kwargs.get("progress")
+        if callback is not None:
+            callback(40, "Финансы")
+        return super().analyze(external_id, **kwargs)
+
+
 @pytest.fixture
 def worker_config(config):
     return replace(
@@ -172,9 +180,11 @@ def test_callback_enqueues_one_job_and_adds_status_button(worker_config, db):
     assert notifier.answers[0][1].startswith("✅")
     assert notifier.edits
     keyboard = notifier.edits[0][2]
-    assert keyboard["inline_keyboard"][1][0]["callback_data"] == (
+    assert len(keyboard["inline_keyboard"]) == 1
+    assert keyboard["inline_keyboard"][0][0]["callback_data"] == (
         "deep_status:goszakupki:auc1"
     )
+    assert "очеред" in keyboard["inline_keyboard"][0][0]["text"].lower()
 
 
 def test_same_callback_id_is_processed_once(worker_config, db):
@@ -282,6 +292,30 @@ def test_run_once_executes_job_in_clicked_thread(worker_config, db):
     assert analyzer.closed is True
     assert qwen.ensured == 1
     assert qwen.stopped == 1
+    assert "progress" in analyzer.calls[0][1]
+    assert job["progress"] == 1
+    assert job["stage"] == "Подготовка"
+
+
+def test_progress_updates_job_and_button(worker_config, db):
+    notifier = FakeNotifier()
+    analyzer = ProgressAnalyzer(make_deep_result())
+    worker = make_worker(worker_config, db, notifier=notifier, analyzer=analyzer)
+    worker._handle_update(db, notifier, make_update())
+
+    assert worker.run_once() is True
+
+    job = db.get_deep_job(1)
+    assert job is not None
+    assert job["progress"] == 40
+    assert job["stage"] == "Финансы"
+    labels = [
+        edit[2]["inline_keyboard"][0][0]["text"]
+        for edit in notifier.edits
+        if edit[2]
+    ]
+    assert any("40% · Финансы" in label for label in labels)
+    assert any("✅ Готово · go" in label for label in labels)
 
 
 def test_run_once_reports_busy_ai_and_marks_job_error(worker_config, db, monkeypatch):

@@ -36,28 +36,29 @@ def deep_status_callback_data(source: str, external_id: str) -> str | None:
     return _callback_data("deep_status", source, external_id)
 
 
-def deep_keyboard(
-    source: str, external_id: str, *, with_status: bool = False
-) -> dict | None:
-    """Inline keyboard for a tender message.
-
-    ``with_status`` adds a second button that reports the queue/job state; it
-    is used after the first click so the user can follow the job without
-    spamming the analysis button.
-    """
+def deep_keyboard(source: str, external_id: str) -> dict | None:
+    """Inline keyboard with the single deep-analysis button."""
     data = deep_callback_data(source, external_id)
     if data is None:
         return None
-    rows: list[list[dict[str, str]]] = [
-        [{"text": "🔎 Глубокий анализ", "callback_data": data}]
-    ]
-    if with_status:
-        status_data = deep_status_callback_data(source, external_id)
-        if status_data is not None:
-            rows.append(
-                [{"text": "📊 Статус разбора", "callback_data": status_data}]
-            )
-    return {"inline_keyboard": rows}
+    return {
+        "inline_keyboard": [[{"text": "🔎 Глубокий анализ", "callback_data": data}]]
+    }
+
+
+def progress_keyboard(
+    source: str, external_id: str, text: str
+) -> dict | None:
+    """Replace the analysis button with a progress/status label.
+
+    The button keeps a ``deep_status`` callback so a click reports the current
+    stage without enqueueing the tender a second time.
+    """
+    data = deep_status_callback_data(source, external_id)
+    if data is None:
+        return None
+    label = (text or "⏳ Анализ")[:64]
+    return {"inline_keyboard": [[{"text": label, "callback_data": data}]]}
 
 
 class TelegramNotifier:

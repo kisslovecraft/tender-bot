@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from ..config import Config
 from ..db import Database
@@ -24,6 +24,10 @@ log = logging.getLogger(__name__)
 
 class DeepError(RuntimeError):
     pass
+
+
+# Called as progress(percent, stage) while the analysis runs.
+ProgressCallback = Callable[[int, str], None]
 
 
 @dataclass
@@ -111,12 +115,23 @@ class DeepAnalyzer:
         tender: Tender,
         *,
         refresh_docs: bool = False,
+        progress: ProgressCallback | None = None,
     ) -> DeepResult:
         assert self.http is not None
         assert self.llm is not None
         assert self.store is not None
         assert self.catalog is not None
+
+        def report(percent: int, stage: str) -> None:
+            if progress is None:
+                return
+            try:
+                progress(percent, stage)
+            except Exception:  # noqa: BLE001 - progress must never break analysis
+                log.exception("Не удалось обновить прогресс глубокого разбора")
+
         tender = self._ensure_detail(tender)
+        report(5, "Карточка")
         stored: list[StoredDocument] = self.store.store_documents(
             self.http,
             tender.source,
@@ -124,6 +139,7 @@ class DeepAnalyzer:
             tender.documents,
             force=refresh_docs,
         )
+        report(15, "Документы")
         extracted: list[ExtractedDocument] = extract_all(
             [document.to_dict() for document in stored],
             vision=self._vision(),
@@ -136,8 +152,12 @@ class DeepAnalyzer:
             self.catalog,
             max_chars=getattr(self.config, "deep_max_total_chars", 24000),
         )
+        report(30, "Текст")
+        report(40, "Финансы")
         finance = self.agents.finance(context, tender)
+        report(65, "Право")
         legal = self.agents.legal(context)
+        report(85, "Вердикт")
         final = self.agents.aggregate(tender, finance, legal, extracted)
         analysis = self.db.get_analysis(tender.source, tender.external_id)
         data = {
@@ -153,6 +173,7 @@ class DeepAnalyzer:
             "created_at": now_iso(),
             "error": "",
         }
+        report(95, "Отчёт")
         paths = write_deep_report(
             getattr(self.config, "deep_reports_dir", self.config.report_dir / "deep"),
             tender.external_id,
@@ -174,6 +195,7 @@ class DeepAnalyzer:
             result_json=json.dumps(data, ensure_ascii=False),
             error="",
         )
+        report(100, "Готово")
         return DeepResult(tender=tender, data=data, paths=paths)
 
     def analyze(
@@ -184,6 +206,7 @@ class DeepAnalyzer:
         refresh_docs: bool = False,
         send: bool = False,
         include_expired: bool = False,
+        progress: ProgressCallback | None = None,
     ) -> DeepResult:
         tender = self.db.get_tender(source, external_id)
         if tender is None:
@@ -195,7 +218,9 @@ class DeepAnalyzer:
                 tender.deadline,
             )
         try:
-            result = self._analyze_tender(tender, refresh_docs=refresh_docs)
+            result = self._analyze_tender(
+                tender, refresh_docs=refresh_docs, progress=progress
+            )
         except Exception as exc:
             log.exception("Глубокий анализ %s не удался", external_id)
             data = {

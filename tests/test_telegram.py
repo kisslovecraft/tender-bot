@@ -287,16 +287,26 @@ def test_send_document_retries_with_full_file_content(monkeypatch, tmp_path):
 def test_deep_keyboard_contains_callback_data():
     from tender_bot.telegram import deep_keyboard
 
-    keyboard = deep_keyboard("goszakupki", "auc1", with_status=True)
+    keyboard = deep_keyboard("goszakupki", "auc1")
 
     assert keyboard is not None
+    assert len(keyboard["inline_keyboard"]) == 1
     assert keyboard["inline_keyboard"][0][0]["text"] == "🔎 Глубокий анализ"
     assert (
         keyboard["inline_keyboard"][0][0]["callback_data"]
         == "deep:goszakupki:auc1"
     )
+
+
+def test_progress_keyboard_uses_status_callback():
+    from tender_bot.telegram import progress_keyboard
+
+    keyboard = progress_keyboard("goszakupki", "auc1", "⏳ 40% · Финансы")
+
+    assert keyboard is not None
+    assert keyboard["inline_keyboard"][0][0]["text"] == "⏳ 40% · Финансы"
     assert (
-        keyboard["inline_keyboard"][1][0]["callback_data"]
+        keyboard["inline_keyboard"][0][0]["callback_data"]
         == "deep_status:goszakupki:auc1"
     )
 

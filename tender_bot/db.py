@@ -111,7 +111,9 @@ CREATE TABLE IF NOT EXISTS deep_queue (
     attempts INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT '',
     verdict TEXT NOT NULL DEFAULT '',
-    report_path TEXT NOT NULL DEFAULT ''
+    report_path TEXT NOT NULL DEFAULT '',
+    progress INTEGER NOT NULL DEFAULT 0,
+    stage TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -174,6 +176,13 @@ REQUIRED_COLUMNS: dict[str, str] = {
     "notified_at": "TEXT",
 }
 
+# Columns added to deep_queue after the first release. CREATE_DEEP_QUEUE
+# already contains them for new databases; this mapping migrates old ones.
+REQUIRED_DEEP_QUEUE_COLUMNS: dict[str, str] = {
+    "progress": "INTEGER NOT NULL DEFAULT 0",
+    "stage": "TEXT NOT NULL DEFAULT ''",
+}
+
 
 def _load_json(value: str | None, default):
     if not value:
@@ -211,11 +220,20 @@ class Database:
         self.conn.commit()
 
     def _ensure_columns(self) -> None:
-        existing = {row["name"] for row in self.conn.execute("PRAGMA table_info(tenders)")}
-        for name, declaration in REQUIRED_COLUMNS.items():
-            if name not in existing:
-                log.info("Добавляю отсутствующую колонку БД: %s", name)
-                self.conn.execute(f"ALTER TABLE tenders ADD COLUMN {name} {declaration}")
+        for table, required in (
+            ("tenders", REQUIRED_COLUMNS),
+            ("deep_queue", REQUIRED_DEEP_QUEUE_COLUMNS),
+        ):
+            existing = {
+                row["name"]
+                for row in self.conn.execute(f"PRAGMA table_info({table})")
+            }
+            for name, declaration in required.items():
+                if name not in existing:
+                    log.info("Добавляю отсутствующую колонку %s.%s", table, name)
+                    self.conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+                    )
         self.conn.commit()
 
     def _upsert_tender_row(
@@ -825,6 +843,15 @@ class Database:
             WHERE id = ? AND status = 'running'
             """,
             (int(job_id),),
+        )
+        self.conn.commit()
+
+    def update_deep_progress(
+        self, job_id: int, progress: int, stage: str = ""
+    ) -> None:
+        self.conn.execute(
+            "UPDATE deep_queue SET progress = ?, stage = ? WHERE id = ?",
+            (max(0, min(100, int(progress))), str(stage), int(job_id)),
         )
         self.conn.commit()
 

@@ -10,7 +10,12 @@ from typing import Any, Callable
 from ..config import Config
 from ..db import Database
 from ..lock import SingleInstanceLock, wait_for_lock
-from ..telegram import TelegramError, TelegramNotifier, deep_keyboard
+from ..telegram import (
+    TelegramError,
+    TelegramNotifier,
+    deep_keyboard,
+    progress_keyboard,
+)
 from ..textutils import truncate
 from .pipeline import DeepAnalyzer, DeepError, DeepResult
 from .qwen import QwenLifecycle
@@ -174,6 +179,7 @@ class DeepWorker:
             ):
                 if self._stop.is_set():
                     self.db.requeue_deep_job(job.id)
+                    self._restore_button(job)
                     log.info("Воркер: остановка, задача %d возвращена в очередь", job.id)
                     return
                 self._fail(
@@ -192,13 +198,22 @@ class DeepWorker:
             ):
                 if self._stop.is_set():
                     self.db.requeue_deep_job(job.id)
+                    self._restore_button(job)
                     return
                 self._fail(job, "другой глубокий разбор не завершился за 60 сек")
                 return
             deep_acquired = True
 
+            def on_progress(percent: int, stage: str) -> None:
+                self.db.update_deep_progress(job.id, percent, stage)
+                self._set_progress_button(job, f"⏳ {percent}% · {stage}")
+                log.info(
+                    "Воркер: задача %d — %d%% %s", job.id, percent, stage
+                )
+
+            on_progress(1, "Подготовка")
             qwen_started = self.qwen.ensure_running()
-            result = self._analyze(job)
+            result = self._analyze(job, progress=on_progress)
             report_path = str(result.paths.html) if result.paths is not None else ""
             if result.error:
                 self._finish(
@@ -208,12 +223,16 @@ class DeepWorker:
                     verdict=result.verdict,
                     report_path=report_path,
                 )
+                self._set_progress_button(job, "❌ Ошибка")
             else:
                 self._finish(
                     job,
                     "done",
                     verdict=result.verdict,
                     report_path=report_path,
+                )
+                self._set_progress_button(
+                    job, f"✅ Готово · {result.verdict}"
                 )
             log.info(
                 "Воркер: задача %d завершена: %s (отчёт: %s)",
@@ -232,7 +251,29 @@ class DeepWorker:
             if ai_acquired:
                 ai_lock.release()
 
-    def _analyze(self, job: WorkerJob) -> DeepResult:
+    def _set_progress_button(self, job: WorkerJob, text: str) -> None:
+        if self.notifier is None or not job.message_id:
+            return
+        keyboard = progress_keyboard(job.source, job.external_id, text)
+        if keyboard is None:
+            return
+        self.notifier.edit_message_reply_markup(
+            job.chat_id, job.message_id, keyboard
+        )
+
+    def _restore_button(self, job: WorkerJob) -> None:
+        if self.notifier is None or not job.message_id:
+            return
+        keyboard = deep_keyboard(job.source, job.external_id)
+        if keyboard is None:
+            return
+        self.notifier.edit_message_reply_markup(
+            job.chat_id, job.message_id, keyboard
+        )
+
+    def _analyze(
+        self, job: WorkerJob, *, progress=None
+    ) -> DeepResult:
         analyzer = self.analyzer_factory()
         try:
             analyzer.check()
@@ -241,6 +282,7 @@ class DeepWorker:
                 source=job.source,
                 send=False,
                 include_expired=True,
+                progress=progress,
             )
             analyzer.send(result, thread_id=job.thread_id)
             return result
@@ -269,6 +311,7 @@ class DeepWorker:
         self.db.finish_deep_job(job.id, "error", error=error)
         if self.notifier is None or self._stop.is_set():
             return
+        self._set_progress_button(job, "❌ Ошибка")
         text = (
             "❌ <b>Глубокий разбор не выполнен</b>\n"
             f"🆔 <b>{html.escape(job.external_id)}</b>\n"
@@ -421,7 +464,7 @@ class DeepWorker:
                 notifier.edit_message_reply_markup(
                     chat_id,
                     message_id,
-                    deep_keyboard(source, external_id, with_status=True),
+                    progress_keyboard(source, external_id, "⏳ В очереди"),
                 )
             log.info(
                 "Воркер: %s:%s поставлен в очередь (job %s, тема %s)",
@@ -461,7 +504,14 @@ class DeepWorker:
                 position = db.deep_queue_position(int(job["id"]))
                 text = f"⏳ В очереди, позиция {position}."
             else:
-                text = f"⚙️ Выполняется с {job.get('started_at') or '…'}."
+                percent = int(job.get("progress") or 0)
+                stage = str(job.get("stage") or "")
+                if stage:
+                    text = f"⚙️ {percent}% · {stage}"
+                else:
+                    text = (
+                        f"⚙️ Выполняется с {job.get('started_at') or '…'}."
+                    )
         else:
             last = db.latest_deep_job(source, external_id)
             if last is not None and last["status"] == "done":

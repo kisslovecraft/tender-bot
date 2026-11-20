@@ -115,6 +115,19 @@ def test_fifo_order_and_queue_position(db):
     assert db.deep_queue_position(second) == 2
 
 
+def test_update_deep_progress(db):
+    _, job_id = enqueue(db)
+    assert job_id is not None
+    assert db.claim_deep_job(job_id) is True
+
+    db.update_deep_progress(job_id, 40, "Финансы")
+
+    job = db.get_deep_job(job_id)
+    assert job is not None
+    assert job["progress"] == 40
+    assert job["stage"] == "Финансы"
+
+
 def test_requeue_after_clean_shutdown(db):
     _, job_id = enqueue(db)
     assert job_id is not None
