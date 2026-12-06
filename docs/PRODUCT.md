@@ -185,16 +185,16 @@ install_all.bat /models:full /llama:yes /client:yes /tasks:yes
 
 ## Проверка на чистой Windows
 
-Установка проверена на чистой Windows 11 Pro (VirtualBox, 6 ГБ RAM, 4 CPU):
+Проверено на Windows 11 (VirtualBox, 6 ГБ RAM, 4 CPU):
 
-- `install.bat` сам поставил Python 3.12 через `winget`, создал `.venv` и
-  зависимости;
-- `--init-client` создал профиль Минска и правила без Витебска;
-- `--collect` собрал 27 тендеров, `--gate-sync` отработал;
-- `--stats`, `--export-outcomes`, `--digest` прошли;
-- `install_llama.bat` скачал CPU-сборку llama.cpp, `install_models.bat` —
-  Gemma Q4_0; `llama-server` ответил `{"status":"ok"}`, `--check` — OK;
-- глубокий разбор Qwen на этой VM не проверялся: ему нужно 8+ ГБ VRAM или
+- `install_all.bat` прошёл цепочку Python → venv → зависимости → диагностика
+  → `--check`; без моделей `--check` честно предупреждает о нехватке настроек;
+- `--doctor` показал 6 ГБ RAM, 33 ГБ диска и предупредил, что моделям нужно
+  около 40 ГБ;
+- `--demo-digest`, `--digest`, `--backup` отработали на чистой установке;
+- PDF: цифровая смета прочитана через `pypdf` (2 стр., 3 282 символа),
+  сканированный акт — через OCR Windows (5 стр., 3 651 символ);
+- глубокий разбор Qwen на этой VM не проверялся: нужно 8+ ГБ VRAM или
   32 ГБ RAM.
 
 ## Чек-лист перед продажей
