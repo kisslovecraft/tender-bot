@@ -118,6 +118,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="диагностика: железо, модели, конфиг, задачи и архив для поддержки",
     )
     parser.add_argument(
+        "--update-check",
+        action="store_true",
+        help="проверить подписанный манифест обновлений (URL из UPDATE_URL)",
+    )
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="скачать, проверить и применить обновление",
+    )
+    parser.add_argument(
+        "--update-url",
+        metavar="URL",
+        default=None,
+        help="адрес version.json (по умолчанию UPDATE_URL)",
+    )
+    parser.add_argument(
+        "--update-rollback",
+        action="store_true",
+        help="откатить исходники к последнему бэкапу перед обновлением",
+    )
+    parser.add_argument(
         "--license",
         action="store_true",
         help="показать статус лицензии и ID компьютера",
@@ -1622,6 +1643,9 @@ def _main(argv: list[str] | None = None) -> int:
             args.demo_digest,
             args.license,
             args.license_install,
+            args.update_check,
+            args.update,
+            args.update_rollback,
             args.digest,
             args.digest_live,
             args.export_outcomes is not None,
@@ -1651,6 +1675,34 @@ def _main(argv: list[str] | None = None) -> int:
     )
     log.info("tender_bot %s", __version__)
 
+    if args.update_check or args.update:
+        from tender_bot.updates import UpdateError, run_update
+
+        try:
+            status, result = run_update(
+                config, args.update_url, apply=bool(args.update)
+            )
+        except UpdateError as exc:
+            print(f"Обновление: {exc}")
+            return 2
+        print(status.message)
+        if result is not None:
+            print(
+                f"Обновлено {result.from_version} → {result.to_version}: "
+                f"файлов {len(result.changed_files)}, бэкап {result.backup}"
+            )
+            print("Перезапустите задачи или программу, чтобы загрузить новую версию.")
+        return 0
+    if args.update_rollback:
+        from tender_bot.updates import UpdateError, rollback
+
+        try:
+            path = rollback(config)
+        except UpdateError as exc:
+            print(f"Откат: {exc}")
+            return 2
+        print(f"Откат выполнен из {path}. Перезапустите задачи.")
+        return 0
     if args.license:
         from tender_bot.licensing import status_text
 

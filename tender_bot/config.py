@@ -198,6 +198,8 @@ class Config:
     # Yandex Search API: looks up prices for positions the catalog and the
     # supplier pages could not price. Requires a billing account and the
     # yc.search-api.execute key scope.
+    # Signed source updates: URL of version.json on the seller's hosting.
+    update_url: str = ""
     # Offline license: enforce = trial/deep-review gating, off = seller machine.
     license_mode: str = "enforce"
     license_path: Path = field(
@@ -381,6 +383,7 @@ class Config:
             deep_price_llm_estimate=_bool(
                 os.getenv("DEEP_PRICE_LLM_ESTIMATE"), True
             ),
+            update_url=os.getenv("UPDATE_URL", "").strip(),
             license_mode=(
                 os.getenv("LICENSE_MODE", "enforce").strip().lower() or "enforce"
             ),

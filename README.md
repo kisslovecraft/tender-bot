@@ -126,6 +126,11 @@
 | `python run.py --demo-digest` | Демонстрационный дайджест на вымышленных тендерах в `reports/demo/`. |
 | `python run.py --license` | Статус лицензии, ID компьютера и остаток пробного периода. |
 | `python run.py --license-install license.key` | Установить файл лицензии, выданный продавцом. |
+| `python run.py --update-check [--update-url URL]` | Проверить подписанный манифест обновлений. |
+| `python run.py --update [--update-url URL]` | Скачать, проверить SHA-256 и применить обновление. |
+| `python run.py --update-rollback` | Откатить исходники к бэкапу перед последним обновлением. |
+| `update.bat` | Обновление целиком: остановить задачи → обновить → pip → `--check` → запустить задачи. |
+| `python tools/make_update.py --version V --notes "..."` | Собрать архив и подписанный `version.json`. |
 | `install_all.bat` | Установка в один проход: Python, зависимости, диагностика, llama.cpp, модели, профиль, задачи, проверка. |
 | `install_v2_tasks.bat` | Создать задачи v2: `TenderBotCollect` (каждые 4 ч), `TenderBotReview` (ежедневно 04:20) и `TenderBotDigestLive` (каждые 30 минут), скрыто. |
 | `install_models.bat` | Скачать GGUF-модели Gemma и Qwen в `data/models` и показать путь для `LLAMACPP_MODEL_PATH`. |
@@ -467,6 +472,7 @@ python run.py --deep --deep-id auc0003824777 --deep-force-docs
 | `SEARCH_WEB_TIMEOUT` | `30` | Таймаут одного запроса к Yandex Search API, секунды. |
 | `LICENSE_MODE` | `enforce` | `enforce` — 14-дневный пробный период и ключ для глубокого разбора; `off` — без проверки (машина продавца). |
 | `LICENSE_PATH` | `config/license.key` | Где лежит установленный файл лицензии. |
+| `UPDATE_URL` | — | Адрес подписанного `version.json` на хостинге продавца. |
 
 Важно:
 
@@ -593,6 +599,34 @@ python run.py --license-install license.key
 `LICENSE_MODE=off` отключает проверку (машина продавца). Публичный ключ лежит в
 `tender_bot/license_public.pem`, приватный — `license_private.pem` (в git не
 попадает; потеря означает новые ключи всем клиентам).
+
+## Обновления
+
+Обновление — это zip с runtime-файлами и подписанный `version.json`.
+
+Продавец собирает пакет:
+
+```bat
+python tools/make_update.py --version 1.2.1 --notes "fix goszakupki markup"
+```
+
+Загружает `dist/version.json` и `dist/tenderbot-1.2.1.zip` на хостинг и
+прописывает у клиента `UPDATE_URL=https://<сайт>/<путь>/version.json`.
+
+Клиент проверяет и ставит:
+
+```bat
+python run.py --update-check
+update.bat
+```
+
+`update.bat` останавливает задачи, скачивает архив, проверяет подпись и
+SHA-256, делает бэкап исходников в `backups/source_before_*.zip`, заменяет
+файлы, ставит зависимости, запускает `--check` и возвращает задачи.
+
+Не трогаются: `config.env`, `config/`, `data/`, `logs/`, `reports/`,
+`backups/`, `.venv/`, лицензия и приватный ключ. Откат:
+`python run.py --update-rollback`.
 
 ## Шлюз v2: что попадает в разбор
 

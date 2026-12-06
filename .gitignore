@@ -21,6 +21,7 @@ data/
 logs/
 reports/
 backups/
+dist/
 
 # OS / editor
 Thumbs.db
