@@ -113,6 +113,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="проверить Yandex Search API и поиск цен по запросу",
     )
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="диагностика: железо, модели, конфиг, задачи и архив для поддержки",
+    )
+    parser.add_argument(
+        "--backup",
+        action="store_true",
+        help="резервная копия базы и конфигурации (архив в backups/)",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        metavar="DIR",
+        default=None,
+        help="куда положить резервную копию (по умолчанию backups/)",
+    )
+    parser.add_argument(
         "--digest-hours",
         type=int,
         default=24,
@@ -222,17 +238,42 @@ def _ask(prompt: str, default: str = "") -> str:
     return value or default
 
 
+def _telegram_status(token: str) -> str:
+    """Check the bot token with getMe without ever printing the token."""
+    token = (token or "").strip()
+    if not token:
+        return "токен не задан — впишите TELEGRAM_BOT_TOKEN в config.env"
+    import requests
+
+    try:
+        response = requests.get(
+            f"https://api.telegram.org/bot{token}/getMe", timeout=10
+        )
+        data = response.json()
+    except Exception:  # noqa: BLE001 - a hint must never break the wizard
+        return "не удалось проверить токен (нет сети или Telegram недоступен)"
+    if isinstance(data, dict) and data.get("ok"):
+        username = (data.get("result") or {}).get("username") or "?"
+        return f"бот @{username} — токен рабочий"
+    description = ""
+    if isinstance(data, dict):
+        description = str(data.get("description") or "")
+    return f"токен не принят{f': {description}' if description else ''}"
+
+
 def _run_init_client(config: Config, args: argparse.Namespace) -> int:
     """Interactive first-run setup for a customer installation."""
     from tender_bot.onboarding import (
         DEFAULT_SCOPE_PROFILE,
         build_client_profile,
         build_gate_rules,
+        describe_hardware,
         parse_csv,
         update_env_file,
         write_client_files,
     )
     from tender_bot.client_profile import client_profile
+    from tender_bot.doctor import gpu_info, total_ram_gb
 
     current = client_profile()
     print("Настройка нового клиента TenderBot")
@@ -309,6 +350,13 @@ def _run_init_client(config: Config, args: argparse.Namespace) -> int:
     print(f"Профиль клиента: {client_path}")
     print(f"Правила шлюза:   {gate_path}")
     print(f"Регион сбора:    {region} (ID {region_id}) — записан в config.env")
+    print()
+    gpu, vram = gpu_info()
+    print("Железо:")
+    for line in describe_hardware(total_ram_gb(), gpu, vram):
+        print(line)
+    print()
+    print(f"Telegram: {_telegram_status(config.telegram_bot_token)}")
     print()
     print("Дальше проверьте config.env:")
     print("  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_THREAD_*")
@@ -1530,6 +1578,8 @@ def _main(argv: list[str] | None = None) -> int:
             args.price_check,
             args.price_scan,
             args.search_check,
+            args.doctor,
+            args.backup,
             args.digest,
             args.digest_live,
             args.export_outcomes is not None,
@@ -1559,6 +1609,17 @@ def _main(argv: list[str] | None = None) -> int:
     )
     log.info("tender_bot %s", __version__)
 
+    if args.doctor:
+        from tender_bot.doctor import run_doctor
+
+        return run_doctor(config)
+    if args.backup:
+        from pathlib import Path
+
+        from tender_bot.backup import run_backup
+
+        out_dir = Path(args.backup_dir) if args.backup_dir else None
+        return run_backup(config, out_dir)
     if args.init_client:
         return _run_init_client(config, args)
     if args.stats:

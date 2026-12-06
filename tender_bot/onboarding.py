@@ -179,6 +179,26 @@ def parse_csv(value: str) -> list[str]:
     return [item.strip() for item in value.replace(";", ",").split(",") if item.strip()]
 
 
+def describe_hardware(ram_gb: float, gpu: str, vram_gb: float) -> list[str]:
+    """Plain-language verdict about the deep-review mode this machine can run."""
+    lines = [
+        f"  RAM: {ram_gb:.0f} ГБ" if ram_gb else "  RAM: не определена",
+        f"  GPU: {gpu}, {vram_gb:.0f} ГБ VRAM" if gpu else "  GPU: NVIDIA не найден",
+    ]
+    if vram_gb >= 8 or ram_gb >= 32:
+        lines.append("  Глубокий разбор: Qwen4 — качественный режим доступен.")
+    else:
+        lines.append(
+            "  [!] Для Qwen4 нужно 8+ ГБ VRAM или 32 ГБ RAM. "
+            "Без этого разбор будет очень медленным."
+        )
+        lines.append(
+            "      Варианты: только Gemma (быстро, грубее) или облачный "
+            "OpenAI-совместимый endpoint."
+        )
+    return lines
+
+
 def update_env_file(path: Path, values: dict[str, str]) -> None:
     """Set keys in config.env without touching unrelated settings or secrets."""
     path = Path(path)

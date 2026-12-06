@@ -35,7 +35,7 @@ goto python_ready
 echo [ERROR] Python 3.10+ is required.
 echo Install Python from https://www.python.org/downloads/windows/
 echo During installation check "Add python.exe to PATH".
-pause
+if not defined TENDERBOT_NO_PAUSE pause
 exit /b 1
 
 :python_ready
@@ -45,7 +45,7 @@ if not exist ".venv\Scripts\python.exe" (
     python -m venv .venv
     if errorlevel 1 (
         echo [ERROR] Failed to create .venv.
-        pause
+        if not defined TENDERBOT_NO_PAUSE pause
         exit /b 1
     )
 ) else (
@@ -64,7 +64,7 @@ echo [3/4] Installing dependencies ...
 "%PYTHON%" -m pip install -r requirements.txt --disable-pip-version-check
 if errorlevel 1 (
     echo [ERROR] Failed to install dependencies.
-    pause
+    if not defined TENDERBOT_NO_PAUSE pause
     exit /b 1
 )
 
@@ -91,4 +91,4 @@ echo   3. Review other settings in config.env.
 echo   4. Run check.bat
 echo   5. Run one cycle: run_once.bat --no-telegram
 echo ============================================================
-pause
+if not defined TENDERBOT_NO_PAUSE pause

@@ -7,6 +7,7 @@ from tender_bot.digest_v2 import DigestData, render_html
 from tender_bot.onboarding import (
     build_client_profile,
     build_gate_rules,
+    describe_hardware,
     naive_city_forms,
     write_client_files,
 )
@@ -320,6 +321,19 @@ def test_default_scope_prompt_is_localized_without_custom_profile():
     assert "ООО «Ромашка»" in prompt
     assert "Витебск" not in prompt
     assert "манипулятор" in prompt.lower()
+
+
+def test_describe_hardware_recommends_qwen_on_a_capable_machine():
+    lines = describe_hardware(32.0, "RTX 4060", 8.0)
+
+    assert any("Qwen4" in line for line in lines)
+    assert not any("нужно 8+" in line for line in lines)
+
+
+def test_describe_hardware_warns_on_a_weak_machine():
+    lines = describe_hardware(8.0, "", 0.0)
+
+    assert any("нужно 8+" in line for line in lines)
 
 
 def test_write_client_files(tmp_path):

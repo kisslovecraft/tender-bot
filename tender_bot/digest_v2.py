@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import __version__
 from .client_profile import client_profile
 from .config import Config
 from .db import Database
@@ -1575,7 +1576,7 @@ def render_html(
  активных {len(data.items)} · новых {len(data.new_items)} ·
  без географии {len(data.unresolved)} · срочных {len(data.urgent)} ·
  архив {len(data.archive)} ·
- все категории в одном файле</div>
+ все категории в одном файле · v{__version__}</div>
 {tabs_html}
 <div class="summary">
  ✅ участвовать: <b>{counts[PARTICIPATE]}</b> ·

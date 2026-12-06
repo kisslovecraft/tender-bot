@@ -16,6 +16,7 @@ config/gate.json
 data/
 logs/
 reports/
+backups/
 
 # OS / editor
 Thumbs.db

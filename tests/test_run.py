@@ -12,6 +12,12 @@ def test_run_status_without_saved_state(config, capsys):
     assert (config.data_dir / "status.json").exists()
 
 
+def test_telegram_status_without_token_is_a_hint():
+    status = run_module._telegram_status("")
+
+    assert "TELEGRAM_BOT_TOKEN" in status
+
+
 def test_main_returns_nonzero_on_unhandled_exception(monkeypatch):
     def fail(argv=None):
         raise RuntimeError("boom")

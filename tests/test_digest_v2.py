@@ -100,6 +100,16 @@ def test_archive_is_collapsed_details(db):
     assert 'id="archive-count"' in html
 
 
+def test_html_shows_version_for_support(db):
+    from tender_bot import __version__
+
+    add_review(db, "v1", CHECK, note="нет сметы", margin=0.0, percent=0.0)
+
+    html = render_html(build_digest(db, hours=24))
+
+    assert f"v{__version__}" in html
+
+
 def test_winner_row_shows_asked_and_closed_prices():
     item = make_item(
         price=1452.59,
