@@ -7,7 +7,7 @@
 **Внедрение у клиента:** профиль компании, город и падежи вынесены в
 `config/client.json`, правила — в `config/gate.json`. Мастер настройки:
 `python run.py --init-client`. Подробная инструкция для продажи и установки —
-`docs/PRODUCT.md`.
+`docs/PRODUCT.md`, план развития — `docs/ROADMAP.md`.
 
 ---
 
