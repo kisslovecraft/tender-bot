@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Any
 
+from ..client_profile import client_profile
 from .extract import ExtractedDocument
 from .llm import DeepLLM
 from .prices import PriceCatalog
@@ -14,9 +15,15 @@ from .prompts import (
     FINANCE_SYSTEM,
     LEGAL_SCHEMA,
     LEGAL_SYSTEM,
+    MEASURABLE_UNITS,
+    SMETA_SCHEMA,
+    SMETA_SYSTEM,
     build_aggregate_prompt,
     build_finance_prompt,
+    build_finance_retry_prompt,
     build_legal_prompt,
+    build_smeta_prompt,
+    _normalize_unit,
 )
 
 log = logging.getLogger(__name__)
@@ -262,7 +269,28 @@ def _worse(left: str, right: str) -> str:
     return left if _VERDICT_RANK.get(left, 1) <= _VERDICT_RANK.get(right, 1) else right
 
 
-def rule_verdict(finance: dict, legal: dict, documents: list[ExtractedDocument]) -> tuple[str, list[str]]:
+def final_verdict(ai_verdict: str, rule: str, finance: dict) -> str:
+    """Combine the aggregator's opinion with the deterministic bound.
+
+    The bound can only worsen the verdict. One exception: when the economics
+    are above target and the deterministic rules found no blocking risk, the
+    aggregator's extra caution must not turn a profitable tender into "check".
+    The risks stay visible in ``top_risks`` for the human.
+    """
+    bound = _worse(ai_verdict, rule)
+    if (
+        bound == "watch"
+        and ai_verdict == "watch"
+        and rule == "go"
+        and str(finance.get("verdict") or "") == "go"
+    ):
+        return "go"
+    return bound
+
+
+def rule_verdict(
+    finance: dict, legal: dict, has_text: bool = True
+) -> tuple[str, list[str]]:
     """Conservative deterministic verdict used to bound the AI aggregator."""
     notes: list[str] = []
     verdict = "go"
@@ -280,9 +308,10 @@ def rule_verdict(finance: dict, legal: dict, documents: list[ExtractedDocument])
         verdict = _worse(verdict, "no_go")
         notes.append("юрист нашёл стоп-риск")
     elif legal_verdict == "caution":
-        verdict = _worse(verdict, "watch")
+        # «Проверьте условия» — не повод отказываться от прибыльного тендера;
+        # такие риски показываются человеку, вердикт они не понижают.
         notes.append("юридические условия требуют проверки")
-    if not any(document.text for document in documents):
+    if not has_text:
         verdict = _worse(verdict, "watch")
         notes.append("нет извлечённого текста документов")
     return verdict, notes
@@ -293,16 +322,119 @@ class DeepAgents:
         self.llm = llm
         self.catalog = catalog
 
+    def synthesize_smeta(self, context: str) -> dict:
+        """Build a preliminary estimate when the customer's one is missing.
+
+        Only quantities come from the model; prices are filled later by the
+        catalog/web estimator, so the numbers stay grounded.
+        """
+        log.info("Глубокий анализ: сметчик строит предварительную смету")
+        raw = self.llm.json(
+            client_profile().localize(SMETA_SYSTEM),
+            build_smeta_prompt(context),
+            SMETA_SCHEMA,
+            schema_name="deep_smeta",
+            max_tokens=getattr(self.llm.config, "deep_num_predict", 3600),
+        )
+        items: list[dict] = []
+        for item in raw.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            unit = _normalize_unit(str(item.get("unit") or ""))
+            basis = str(item.get("basis") or "").strip()
+            try:
+                quantity = float(item.get("quantity") or 0)
+            except (TypeError, ValueError):
+                quantity = 0.0
+            # «1 комплекс» невозможно оценить: нужна измеримая единица и
+            # объяснение, откуда взято количество.
+            if not name or quantity <= 0:
+                continue
+            if unit not in MEASURABLE_UNITS:
+                continue
+            if len(basis) < 5:
+                continue
+            items.append(
+                {
+                    "category": str(item.get("category") or "other"),
+                    "name": name,
+                    "quantity": quantity,
+                    "unit": unit,
+                    "unit_price": 0,
+                    "note": basis[:200],
+                }
+            )
+        try:
+            confidence = int(raw.get("confidence") or 0)
+        except (TypeError, ValueError):
+            confidence = 0
+        return {
+            "items": items,
+            "assumptions": [
+                str(item) for item in (raw.get("assumptions") or []) if item
+            ],
+            "confidence": confidence,
+            "reason": str(raw.get("reason") or ""),
+        }
+
     def finance(self, context: str, tender) -> dict:
         log.info("Глубокий анализ: финансовый агент")
+        max_tokens = getattr(self.llm.config, "deep_num_predict", 2600)
         raw = self.llm.json(
-            FINANCE_SYSTEM,
+            client_profile().localize(FINANCE_SYSTEM),
             build_finance_prompt(context),
             FINANCE_SCHEMA,
             schema_name="deep_finance",
-            max_tokens=getattr(self.llm.config, "deep_num_predict", 2600),
+            max_tokens=max_tokens,
         )
         normalized = normalize_finance(raw)
+        if not normalized.get("line_items"):
+            # The model often writes a summary and forgets the items. One
+            # explicit retry is much cheaper than a manual review.
+            log.info("Финансовый агент: нет позиций — повтор с явным указанием")
+            try:
+                raw = self.llm.json(
+                    client_profile().localize(FINANCE_SYSTEM),
+                    build_finance_retry_prompt(context),
+                    FINANCE_SCHEMA,
+                    schema_name="deep_finance_retry",
+                    max_tokens=max_tokens,
+                )
+                retry = normalize_finance(raw)
+                if retry.get("line_items"):
+                    normalized = retry
+            except Exception as exc:  # noqa: BLE001 - keep the first answer
+                log.warning("Повторный финансовый запрос не удался: %s", exc)
+
+        if not normalized.get("line_items"):
+            try:
+                synth = self.synthesize_smeta(context)
+            except Exception as exc:  # noqa: BLE001 - estimate is best effort
+                log.warning("Сметчик не смог составить смету: %s", exc)
+                synth = {"items": []}
+            if len(synth.get("items") or []) >= 3:
+                normalized["line_items"] = synth["items"]
+                normalized["assumptions"] = list(
+                    normalized.get("assumptions") or []
+                ) + list(synth.get("assumptions") or [])
+                normalized["missing_data"] = list(
+                    normalized.get("missing_data") or []
+                ) + ["смета заказчика отсутствует — составлена предварительная смета ИИ"]
+                normalized["estimate_source"] = "ai"
+                normalized["estimate_confidence"] = synth.get("confidence", 0)
+                log.info(
+                    "Сметчик: смета ИИ на %d позиций (уверенность %s)",
+                    len(synth["items"]),
+                    synth.get("confidence"),
+                )
+            else:
+                normalized["missing_data"] = list(
+                    normalized.get("missing_data") or []
+                ) + [
+                    "смету ИИ составить не удалось: в документах нет измеримых объёмов"
+                ]
+                log.info("Сметчик: измеримых объёмов нет — смета не построена")
         calculated = self.catalog.calculate(normalized, revenue_byn=tender.price_byn)
         result = {**normalized, **calculated}
         result["summary"] = normalized["summary"]
@@ -315,7 +447,7 @@ class DeepAgents:
     def legal(self, context: str) -> dict:
         log.info("Глубокий анализ: юридический агент")
         raw = self.llm.json(
-            LEGAL_SYSTEM,
+            client_profile().localize(LEGAL_SYSTEM),
             build_legal_prompt(context),
             LEGAL_SCHEMA,
             schema_name="deep_legal",
@@ -326,17 +458,18 @@ class DeepAgents:
     def aggregate(self, tender, finance: dict, legal: dict, documents: list[ExtractedDocument]) -> dict:
         log.info("Глубокий анализ: агрегатор")
         raw = self.llm.json(
-            AGGREGATE_SYSTEM,
+            client_profile().localize(AGGREGATE_SYSTEM),
             build_aggregate_prompt(tender, finance, legal, documents),
             AGGREGATE_SCHEMA,
             schema_name="deep_aggregate",
             max_tokens=1200,
         )
         result = normalize_aggregate(raw)
-        rule, notes = rule_verdict(finance, legal, documents)
+        has_text = any(document.text for document in documents)
+        rule, notes = rule_verdict(finance, legal, has_text=has_text)
         result["ai_verdict"] = result["verdict"]
         result["rule_verdict"] = rule
-        result["verdict"] = _worse(result["verdict"], rule)
+        result["verdict"] = final_verdict(result["ai_verdict"], rule, finance)
         result["rule_notes"] = notes
         result["key_numbers"] = {
             "revenue_byn": finance.get("revenue_byn", 0),

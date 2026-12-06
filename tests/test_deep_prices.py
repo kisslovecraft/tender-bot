@@ -101,3 +101,91 @@ def test_empty_finance_is_unknown() -> None:
     result = catalog.calculate({"line_items": []}, revenue_byn=167.04)
     assert result["verdict"] == "unknown"
     assert result["cost_total_byn"] == 0
+
+def test_calculate_reports_material_share():
+    from tender_bot.deep.prices import PriceCatalog, default_catalog
+
+    catalog = PriceCatalog(default_catalog())
+    finance = {
+        "line_items": [
+            {"category": "material", "name": "песок строительный", "quantity": 10, "unit": "м3"},
+            {"category": "labor", "name": "разнорабочий", "quantity": 10, "unit": "час"},
+        ]
+    }
+
+    result = catalog.calculate(finance, revenue_byn=1000.0)
+
+    # песок 16*10=160, работа 12*10=120 → материалы 57%
+    assert result["material_cost_byn"] == 160.0
+    assert 55 <= result["materials_share_percent"] <= 60
+
+
+def test_tender_price_line_is_not_counted_as_a_cost():
+    # auc0003902876: the ТЗ line «Работы по устройству ступеней…» was copied
+    # as one more cost row at exactly the tender price, so a 16.5k tender got a
+    # 40k "cost" and a fake -141% margin.
+    catalog = PriceCatalog.load(EXAMPLE)
+    finance = {
+        "line_items": [
+            {
+                "category": "work",
+                "name": "Работы по устройству ступеней и пандусов на входах во дворы",
+                "quantity": 1,
+                "unit": "шт.",
+                "unit_price": 16579.73,
+                "price_source": "документ",
+            },
+            {
+                "category": "labor",
+                "name": "Копание ям вручную",
+                "quantity": 100,
+                "unit": "м3",
+                "unit_price": 30.7,
+                "price_source": "документ",
+            },
+            {
+                "category": "labor",
+                "name": "Монтаж перильного ограждения",
+                "quantity": 1,
+                "unit": "т",
+                "unit_price": 7800.79,
+                "price_source": "документ",
+            },
+        ]
+    }
+
+    result = catalog.calculate(finance, revenue_byn=16579.73)
+
+    assert not any(item["name"].startswith("Работы по") for item in result["items"])
+    assert result["direct_cost_byn"] == 10870.79
+    assert result["margin_percent"] > -50
+    assert any("цена тендера" in text for text in result["missing_data"])
+
+
+def test_impossible_line_is_dropped_instead_of_billions():
+    catalog = PriceCatalog.load(EXAMPLE)
+    finance = {
+        "line_items": [
+            {
+                "category": "transport",
+                "name": "Плечо возки 4 км",
+                "quantity": 50439.136,
+                "unit": "т",
+                "unit_price": 60526.96,
+                "price_source": "документ",
+            },
+            {
+                "category": "material",
+                "name": "Песок строительный",
+                "quantity": 20,
+                "unit": "м3",
+                "unit_price": 16.0,
+                "price_source": "документ",
+            },
+        ]
+    }
+
+    result = catalog.calculate(finance, revenue_byn=686_965.08)
+
+    assert [item["name"] for item in result["items"]] == ["Песок строительный"]
+    assert any("неправдоподобной" in text for text in result["missing_data"])

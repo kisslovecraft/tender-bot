@@ -324,3 +324,31 @@ def test_wait_for_llm_raises_after_timeout():
         )
 
     assert sleeps == [2.0, 1.0]
+
+def test_client_shrinks_prompt_when_context_exceeded(config, tmp_path):
+    llamacpp_config, _ = _llamacpp_config(config, tmp_path)
+    client = LlamaCppClient(llamacpp_config)
+    sizes = []
+
+    def fake_post(url, json=None, timeout=None):
+        sizes.append(len(json["messages"][1]["content"]))
+        if len(sizes) == 1:
+            return FakeResponse(
+                status_code=400,
+                text=(
+                    '{"error":{"code":400,"message":"request (17240 tokens) '
+                    'exceeds the available context size (16384 tokens)",'
+                    '"n_prompt_tokens":17240,"n_ctx":16384}}'
+                ),
+                data={"error": {"n_prompt_tokens": 17240, "n_ctx": 16384}},
+            )
+        return FakeResponse(
+            data={"choices": [{"message": {"content": '{"ok": true}'}}]}
+        )
+
+    client.session.post = fake_post
+    result = client.chat_json("system", "документ сметы " * 4000)
+
+    assert result == {"ok": True}
+    assert len(sizes) == 2
+    assert sizes[1] < sizes[0] * 0.9

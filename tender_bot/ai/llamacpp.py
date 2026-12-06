@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -19,6 +20,73 @@ log = logging.getLogger(__name__)
 
 class LlamaCppError(LocalAIError):
     pass
+
+
+def _json_closers(prefix: str) -> str | None:
+    """Return the closing brackets needed to complete a JSON prefix."""
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for char in prefix:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            if not stack:
+                return None
+            opener = stack.pop()
+            if (char == "}" and opener != "{") or (char == "]" and opener != "["):
+                return None
+    tail = "".join("}" if opener == "{" else "]" for opener in reversed(stack))
+    if in_string:
+        # Close the unfinished string, then the brackets.  A dangling escape
+        # needs one more backslash so the closing quote is not escaped.
+        return ("\\\"" if escaped else "\"") + tail
+    return tail
+
+
+def repair_truncated_json(text: str) -> dict | None:
+    """Recover a JSON object cut off by the model's token limit.
+
+    The model often produces valid JSON that simply ends mid-array. We cut it
+    back to the last complete element and close the remaining brackets.
+    """
+    start = text.find("{")
+    if start < 0:
+        return None
+    body = text[start:]
+    cuts = [index + 1 for index, char in enumerate(body) if char in "}]"]
+    for cut in reversed(cuts[-80:]):
+        prefix = body[:cut]
+        closers = _json_closers(prefix)
+        if closers is None:
+            continue
+        try:
+            value = json.loads(prefix + closers)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+
+    # The model may stop before the first closing bracket (a long reason at
+    # the end of the object).  Close the string and the brackets ourselves.
+    closers = _json_closers(body)
+    if closers is None:
+        return None
+    try:
+        value = json.loads(body + closers)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _normalized_path(value: str) -> str:
@@ -137,6 +205,37 @@ class LlamaCppClient:
                     json=payload,
                     timeout=self.config.ai_timeout,
                 )
+                # A prompt larger than the window is rejected outright. Cutting
+                # the documents and retrying keeps the tender instead of losing
+                # the whole analysis.
+                for _ in range(3):
+                    if response.status_code != 400 or "exceed" not in response.text:
+                        break
+                    content = payload["messages"][1]["content"]
+                    if len(content) <= 2000:
+                        break
+                    factor = 0.6
+                    try:
+                        info = response.json()["error"]
+                        need = float(info["n_prompt_tokens"])
+                        ctx = float(info["n_ctx"])
+                        factor = min(0.9, ctx * 0.85 / max(need, 1.0))
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                    payload["messages"][1]["content"] = (
+                        content[: int(len(content) * factor)]
+                        + "\n… [часть текста не поместилась в окно модели]"
+                    )
+                    log.warning(
+                        "llama.cpp: запрос не влез в окно модели, "
+                        "сокращаю до %.0f%% и повторяю",
+                        factor * 100,
+                    )
+                    response = self.session.post(
+                        self.base_url + "/v1/chat/completions",
+                        json=payload,
+                        timeout=self.config.ai_timeout,
+                    )
                 if response.status_code == 400:
                     raise LlamaCppError(
                         f"llama.cpp отклонил запрос: {response.text[:500]}"
@@ -168,6 +267,14 @@ class LlamaCppClient:
                 try:
                     return parse_json_object(str(content))
                 except ValueError as exc:
+                    repaired = repair_truncated_json(str(content))
+                    if repaired is not None:
+                        log.warning(
+                            "llama.cpp: ответ обрезан лимитом токенов, "
+                            "JSON восстановлен (%d символов)",
+                            len(str(content)),
+                        )
+                        return repaired
                     text = str(content)
                     raise LlamaCppError(
                         f"модель вернула не JSON ({len(text)} символов): {exc}. "

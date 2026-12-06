@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import logging
 import signal
 import sys
@@ -37,6 +38,31 @@ def _build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--deep", action="store_true", help="глубокий финансовый и юридический разбор тендеров")
     mode.add_argument("--worker", action="store_true", help="локальный воркер кнопок Telegram (работает постоянно)")
     mode.add_argument("--worker-once", action="store_true", help="обработать одну задачу из очереди кнопок и выйти")
+    mode.add_argument(
+        "--gate-dry-run",
+        action="store_true",
+        help="сухой прогон шлюза v2: показать, что прошло бы на разбор (ничего не меняет)",
+    )
+    mode.add_argument(
+        "--collect",
+        action="store_true",
+        help="только собрать тендеры в базу, без ИИ (цикл v2)",
+    )
+    mode.add_argument(
+        "--gate-sync",
+        action="store_true",
+        help="прогнать шлюз v2, сохранить решения и поставить прошедшие тендеры в очередь разбора",
+    )
+    mode.add_argument(
+        "--review",
+        action="store_true",
+        help="разобрать очередь v2 (глубокий разбор) и записать вердикты",
+    )
+    mode.add_argument(
+        "--digest",
+        action="store_true",
+        help="собрать дайджест разборов за период (HTML + сводка)",
+    )
 
     parser.add_argument("--deep-id", action="append", default=[], metavar="ID", help="ID тендера для глубокого разбора (можно несколько)")
     parser.add_argument("--deep-pending", action="store_true", help="разобрать все подходящие тендеры без глубокого разбора")
@@ -58,6 +84,88 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=None, help="ограничить число тендеров для анализа ИИ")
     parser.add_argument("--days", type=int, default=None, help="переопределить LOOKBACK_DAYS")
     parser.add_argument("--open-report", action="store_true", help="открыть HTML-отчёт после завершения")
+    parser.add_argument(
+        "--gate-agent",
+        action="store_true",
+        help="(для --gate-dry-run/--gate-sync) решать спорную географию мини-агентом; нужна локальная модель",
+    )
+    parser.add_argument(
+        "--review-limit",
+        type=int,
+        default=0,
+        help="сколько тендеров разобрать за --review (0 — все из очереди)",
+    )
+    parser.add_argument(
+        "--price-check",
+        metavar="URL",
+        default=None,
+        help="проверить страницу поставщика: robots.txt и распознанные цены",
+    )
+    parser.add_argument(
+        "--price-scan",
+        action="store_true",
+        help="обойти источники из config/price_sources.json и наполнить кэш цен",
+    )
+    parser.add_argument(
+        "--search-check",
+        metavar="QUERY",
+        default=None,
+        help="проверить Yandex Search API и поиск цен по запросу",
+    )
+    parser.add_argument(
+        "--digest-hours",
+        type=int,
+        default=24,
+        help="за сколько часов собирать дайджест (по умолчанию 24)",
+    )
+    parser.add_argument(
+        "--digest-send",
+        action="store_true",
+        help="отправить дайджест в Telegram (иначе только собрать файл)",
+    )
+    parser.add_argument(
+        "--digest-thread",
+        type=int,
+        default=0,
+        help="тема Telegram для дайджеста (0 — тема ALERT из конфига)",
+    )
+    parser.add_argument(
+        "--no-protocols",
+        action="store_true",
+        help="не проверять протоколы заявок (офлайн-прогон файла)",
+    )
+    parser.add_argument(
+        "--digest-topics",
+        action="store_true",
+        help="разложить дайджест по темам (ЖД / стройка / техника)",
+    )
+    parser.add_argument(
+        "--digest-all",
+        action="store_true",
+        help="не фильтровать по темам: один файл со всем в ALERT",
+    )
+    parser.add_argument(
+        "--digest-force",
+        action="store_true",
+        help="отправить даже если новых тендеров нет (ручная отправка)",
+    )
+    parser.add_argument(
+        "--digest-live",
+        action="store_true",
+        help="обновить последнее сообщение дайджеста цифрами заявок",
+    )
+    parser.add_argument(
+        "--export-outcomes",
+        nargs="?",
+        const="",
+        metavar="PATH",
+        help="выгрузить результаты закупок (JSONL; .csv — таблица) для обучения",
+    )
+    parser.add_argument(
+        "--init-client",
+        action="store_true",
+        help="мастер настройки под новую компанию: config/client.json и config/gate.json",
+    )
     parser.add_argument("--verbose", action="store_true", help="подробный вывод в консоль и лог")
     parser.add_argument("--version", action="store_true", help="показать версию и выйти")
     return parser
@@ -104,6 +212,136 @@ def _run_stats(config: Config) -> int:
         db.close()
 
 
+def _ask(prompt: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    try:
+        value = input(f"{prompt}{suffix}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default
+    return value or default
+
+
+def _run_init_client(config: Config, args: argparse.Namespace) -> int:
+    """Interactive first-run setup for a customer installation."""
+    from tender_bot.onboarding import (
+        DEFAULT_SCOPE_PROFILE,
+        build_client_profile,
+        build_gate_rules,
+        parse_csv,
+        update_env_file,
+        write_client_files,
+    )
+    from tender_bot.client_profile import client_profile
+
+    current = client_profile()
+    print("Настройка нового клиента TenderBot")
+    print("Enter — оставить значение в скобках.")
+    print()
+    company = _ask("Компания", current.company)
+    city = _ask("Город", current.city)
+    district = _ask("Район (прилагательное, напр. Витебский)", current.district_adjective)
+    region = _ask("Область", current.region)
+    region_id = _ask(
+        "ID региона на goszakupki.by (2 = Витебская область)",
+        str(config.vitebsk_region_id),
+    )
+    product = _ask("Название продукта", current.product_name)
+    railway_answer = _ask(
+        "ЖД-работы выполняются по всей Беларуси? (y/n)", "y"
+    )
+    railway_works = railway_answer.strip().lower() not in (
+        "n",
+        "no",
+        "нет",
+        "0",
+    )
+    scope_profile = _ask(
+        "Профиль компании: техника, работы, материалы "
+        "(Enter — стандартный строительный)",
+        "",
+    )
+    if not scope_profile:
+        scope_profile = current.scope_profile or DEFAULT_SCOPE_PROFILE
+    scope_exclusions = _ask(
+        "Что точно не наше (необязательно)", current.scope_exclusions
+    )
+    places = parse_csv(_ask("Населённые пункты рабочей зоны (через запятую)", city))
+    far_places = parse_csv(
+        _ask("Города вне зоны (через запятую, можно пусто)", "")
+    )
+    okrb = parse_csv(_ask("ОКРБ-префиксы (через запятую)", "41,42,43,49.41"))
+    min_days = _ask("Минимум дней до подачи", "3")
+    try:
+        min_days_left = int(min_days)
+    except ValueError:
+        min_days_left = 3
+
+    profile = build_client_profile(
+        company=company,
+        city=city,
+        district=district,
+        region=region,
+        product_name=product,
+        scope_profile=scope_profile,
+        scope_exclusions=scope_exclusions,
+        railway_works=railway_works,
+    )
+    gate_rules = build_gate_rules(
+        profile,
+        places=places,
+        far_places=far_places,
+        okrb_prefixes=okrb,
+        min_days_left=min_days_left,
+    )
+    client_path, gate_path = write_client_files(
+        profile, gate_rules, config_dir=config.root / "config"
+    )
+    update_env_file(
+        config.root / "config.env",
+        {
+            "REGION_ID": region_id,
+            "REGION_NAME": region,
+            "VITEBSK_REGION_ID": region_id,
+        },
+    )
+    print()
+    print(f"Профиль клиента: {client_path}")
+    print(f"Правила шлюза:   {gate_path}")
+    print(f"Регион сбора:    {region} (ID {region_id}) — записан в config.env")
+    print()
+    print("Дальше проверьте config.env:")
+    print("  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_THREAD_*")
+    print("  TELEGRAM_ENABLED=true после заполнения токена")
+    print("  LLAMACPP_MODEL_PATH, LLAMACPP_EXECUTABLE (локальная модель)")
+    print()
+    print("Проверка: python run.py --check")
+    print("Первый сбор: python run.py --collect")
+    print("Шлюз и разбор: python run.py --gate-sync --gate-agent")
+    print("Дайджест: python run.py --digest --digest-send")
+    return 0
+
+
+def _run_export_outcomes(config: Config, args: argparse.Namespace) -> int:
+    """Dump tender outcomes (asked vs closed price) for future model training."""
+    from pathlib import Path
+
+    from tender_bot.outcomes import export_outcomes
+
+    db = Database(config.db_path)
+    try:
+        db.init()
+        path = Path(args.export_outcomes) if args.export_outcomes else (
+            config.data_dir / "outcomes.jsonl"
+        )
+        count = export_outcomes(db, path)
+        print(f"Выгружено результатов: {count}")
+        print(f"Файл: {path.resolve()}")
+        return 0
+    finally:
+        db.close()
+
+
 def _run_status(config: Config) -> int:
     db = Database(config.db_path)
     try:
@@ -114,6 +352,844 @@ def _run_status(config: Config) -> int:
         print(format_status(status, config, status_path))
         return 0
     finally:
+        db.close()
+
+
+def _start_geo_agent(config: Config):
+    """Start the local model and return (llm, lifecycle, resolver)."""
+    from tender_bot.ai.local import create_client, create_lifecycle, wait_for_llm
+    from tender_bot.geo_agent import GeoAgent
+
+    llm = create_client(config)
+    lifecycle = create_lifecycle(config)
+    lifecycle.ensure_running(llm)
+    wait_for_llm(
+        llm,
+        timeout=config.ai_wait_seconds,
+        interval=config.ai_wait_interval,
+    )
+    return llm, lifecycle, GeoAgent(llm).resolve
+
+
+def _run_collect(config: Config, args: argparse.Namespace) -> int:
+    """Collect tenders only (no AI): the v2 scheduled cycle."""
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    lock = SingleInstanceLock(config.data_dir / "bot.lock")
+    if not lock.acquire():
+        pid = lock.holder_pid() or "?"
+        if args.skip_if_locked:
+            log.info("Сбор пропущен: другой запуск уже идёт (PID %s)", pid)
+            print(f"Сбор пропущен: другой запуск уже идёт (PID {pid}).")
+            return 0
+        print(f"Бот уже запущен (PID {pid}).")
+        return 2
+    service: TenderBotService | None = None
+    try:
+        service = TenderBotService(config)
+        stats = service.collect_only()
+        print()
+        print("=" * 64)
+        print(f"Сбор за {stats.duration_sec / 60:.1f} мин")
+        print(f"  собрано: {stats.collected}")
+        print(f"  новых:   {stats.new_count}")
+        print(f"  уже были: {stats.known}")
+        print("=" * 64)
+        return 0
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Ошибка конфигурации: {exc}")
+        return 1
+    except Exception:
+        log.exception("Ошибка сбора")
+        return 1
+    finally:
+        if service is not None:
+            service.close()
+        lock.release()
+
+
+def _run_price_check(config: Config, url: str) -> int:
+    """Fetch one supplier page and show what the price parser recognises."""
+    from tender_bot.deep.price_web import (
+        SupplierSource,
+        WebPriceService,
+        extract_quotes,
+    )
+
+    db = Database(config.db_path)
+    try:
+        db.init()
+        service = WebPriceService(
+            [SupplierSource("проверка", url)],
+            db=None,
+            min_interval=0.0,
+        )
+        assert service._gate is not None and service.session is not None
+        allowed = service._gate.allowed(url)
+        print(f"robots.txt разрешает: {'да' if allowed else 'НЕТ — обход запрещён'}")
+        if not allowed:
+            return 2
+        response = service.session.get(url, timeout=25)
+        print(f"HTTP {response.status_code}, {len(response.text)} символов")
+        quotes = extract_quotes(response.text, url=url, source="проверка")
+        print(f"распознано позиций с ценой: {len(quotes)}")
+        for quote in quotes[:20]:
+            unit = f" / {quote.unit}" if quote.unit else ""
+            print(f"  {quote.price:>12,.2f} {quote.currency}{unit}  {quote.name[:70]}")
+        if len(quotes) > 20:
+            print(f"  … ещё {len(quotes) - 20}")
+        return 0
+    except Exception:
+        log.exception("Ошибка проверки источника цен")
+        return 1
+    finally:
+        db.close()
+
+
+def _run_search_check(config: Config, query: str) -> int:
+    """Run one Yandex Search API query and show the prices it produces."""
+    from tender_bot.deep.search_api import (
+        SearchError,
+        SearchPriceService,
+        build_query,
+        build_search_client,
+    )
+
+    client = build_search_client(config)
+    if client is None:
+        print(
+            "Не задан ни один поисковый провайдер. Укажите SERPAPI_KEY или "
+            "YANDEX_SEARCH_API_KEY + YANDEX_SEARCH_FOLDER_ID в config.env."
+        )
+        return 1
+    print(f"Провайдер: {getattr(client, 'name', 'поиск')}")
+    text = build_query(query)
+    print(f"Запрос: {text}")
+    try:
+        results = client.search(text)
+    except SearchError as exc:
+        print(f"Ошибка поиска: {exc}")
+        print(
+            "Для Яндекса: привязан платёжный аккаунт, роль "
+            "search-api.webSearch.user, область ключа yc.search-api.execute. "
+            "Для SerpApi: проверьте SERPAPI_KEY и остаток бесплатных запросов."
+        )
+        return 2
+    print(f"Ссылок в выдаче: {len(results)}")
+    for result in results[:10]:
+        print(f"  {result.title[:70]} — {result.url}")
+
+    db = Database(config.db_path)
+    try:
+        db.init()
+        service = SearchPriceService(
+            client,
+            db=db,
+            ttl_hours=config.search_web_cache_hours,
+            max_results=config.search_web_max_results,
+        )
+        quotes = service.search(query)
+        print(f"\nЦены с белорусских страниц: {len(quotes)}")
+        for quote in quotes[:15]:
+            unit = f" / {quote.unit}" if quote.unit else ""
+            print(
+                f"  {quote.price:>10,.2f} {quote.currency}{unit}  "
+                f"{quote.name[:60]}  {quote.url}"
+            )
+        return 0 if quotes else 3
+    finally:
+        db.close()
+
+
+def _run_price_scan(config: Config) -> int:
+    """Crawl configured supplier sources and fill the price cache."""
+    from tender_bot.deep.price_web import WebPriceService, load_sources
+
+    sources, interval = load_sources(config.deep_price_sources_path)
+    enabled = [source for source in sources if source.enabled]
+    if not enabled:
+        print(
+            "В config/price_sources.json нет включённых источников "
+            "(enabled=true)."
+        )
+        return 1
+    db = Database(config.db_path)
+    try:
+        db.init()
+        service = WebPriceService(
+            sources,
+            db=db,
+            min_interval=interval,
+            ttl_hours=config.deep_price_cache_hours,
+        )
+        print(f"Источников: {len(enabled)}")
+        for source in enabled:
+            print(
+                f"  {source.name}: {source.url}"
+                + (f" (обход до {source.max_pages} стр.)" if source.discover else "")
+            )
+        added = service.refresh(force=True)
+        print(f"\nВсего распознано цен: {added}")
+        rows = db.price_rows()
+        by_source: dict[str, int] = {}
+        for row in rows:
+            by_source[row["source"]] = by_source.get(row["source"], 0) + 1
+        for name, count in sorted(by_source.items(), key=lambda kv: -kv[1]):
+            print(f"  {name}: {count}")
+        print("\nПримеры:")
+        for row in rows[:15]:
+            unit = f" / {row['unit']}" if row["unit"] else ""
+            print(
+                f"  {row['price']:>10,.2f} {row['currency']}{unit:8}"
+                f"  {row['name'][:70]}"
+            )
+        return 0
+    except Exception:
+        log.exception("Ошибка обхода источников цен")
+        return 1
+    finally:
+        db.close()
+
+
+def _digest_targets(config: Config, args: argparse.Namespace) -> list[tuple[str, int]]:
+    """Forum topics to send to, or [] when one combined message is wanted."""
+    from tender_bot.topics import TOPIC_CONSTRUCTION, TOPIC_EQUIPMENT, TOPIC_RAILWAY
+
+    if args.digest_all:
+        return []
+    if not (args.digest_topics or config.telegram_topics_enabled):
+        return []
+    pairs = (
+        (TOPIC_RAILWAY, config.telegram_thread_railway),
+        (TOPIC_CONSTRUCTION, config.telegram_thread_construction),
+        (TOPIC_EQUIPMENT, config.telegram_thread_equipment),
+    )
+    targets = [(topic, thread) for topic, thread in pairs if thread > 0]
+    if not targets:
+        print(
+            "Темы включены, но ни одна не настроена "
+            "(TELEGRAM_THREAD_*) — отправляю одним файлом."
+        )
+    return targets
+
+
+def _remember_live_message(db, key: str, result, data) -> None:
+    """Remember which message the live refresher should edit next time."""
+    if not isinstance(result, dict):
+        return
+    message_id = result.get("message_id")
+    if not message_id:
+        return
+    from tender_bot.digest_v2 import live_signature
+
+    db.set_state(f"digest_live_message_{key}", str(message_id))
+    db.set_state(f"digest_live_hash_{key}", live_signature(data))
+
+
+def _run_digest_live(config: Config, args: argparse.Namespace) -> int:
+    """Update the latest digest message in every topic with current bids.
+
+    Old daily digests stay untouched. The message sent by the nightly
+    ``--digest-send`` is adopted as the live one, then edited in place with
+    ``editMessageMedia`` whenever the bid numbers or cards change.
+    """
+    from tender_bot.digest_v2 import (
+        build_digest,
+        digest_title,
+        live_caption,
+        live_signature,
+        select_topic,
+        write_digest_html,
+    )
+    from tender_bot.http import HttpClient
+    from tender_bot.protocols import ProtocolFetcher
+    from tender_bot.textutils import now_iso
+
+    lock = SingleInstanceLock(config.data_dir / "digest_live.lock")
+    if not lock.acquire():
+        print("Живой дайджест уже выполняется — пропуск.")
+        return 0
+    db = Database(config.db_path)
+    notifier = None
+    try:
+        db.init()
+        last_sent = db.get_state("digest_v2_last_at")
+        data = build_digest(db, hours=args.digest_hours, since=last_sent)
+
+        if not args.no_protocols and (data.items or data.archive):
+            client = HttpClient(config.base_url, timeout=config.request_timeout)
+            try:
+                fetcher = ProtocolFetcher(client)
+                stats = fetcher.refresh(
+                    db,
+                    data.items,
+                    cache_hours=config.digest_live_cache_hours,
+                )
+                archived = fetcher.refresh(
+                    db, data.archive, cache_hours=24
+                )
+                for key in stats:
+                    stats[key] += archived[key]
+                if stats["checked"]:
+                    print(
+                        f"Заявки: проверено {stats['checked']} "
+                        f"(с предложениями {stats['with_bids']}, "
+                        f"не опубликовано {stats['pending']}, "
+                        f"пусто {stats['empty']}, ошибок {stats['errors']})"
+                    )
+                    data = build_digest(
+                        db, hours=args.digest_hours, since=last_sent
+                    )
+            except Exception:  # noqa: BLE001 - a refresh must not kill the live file
+                log.exception("Живой дайджест: протоколы не обновлены")
+            finally:
+                client.close()
+
+        if not config.telegram_enabled:
+            print("Telegram отключён (TELEGRAM_ENABLED=false).")
+            return 1
+
+        targets = _digest_targets(config, args)
+        if targets:
+            jobs = list(targets)
+        else:
+            thread = (
+                args.digest_thread
+                or config.deep_alert_thread_id
+                or config.telegram_alert_thread_id
+                or 0
+            )
+            jobs = [("", thread)]
+
+        notifier = TelegramNotifier(
+            config.telegram_bot_token, config.telegram_chat_id
+        )
+        for topic, thread in jobs:
+            part = select_topic(data, topic) if topic else data
+            if not part.items and not part.unresolved and not part.archive:
+                print(f"{digest_title(topic)}: нечего обновлять.")
+                continue
+            path = write_digest_html(
+                data, config, topic=topic, default_topic=topic
+            )
+            signature = live_signature(data)
+            key = topic or "all"
+            message_id = db.get_state(f"digest_live_message_{key}") or ""
+            old_signature = db.get_state(f"digest_live_hash_{key}") or ""
+            if message_id and old_signature == signature:
+                try:
+                    notifier.edit_message_caption(
+                        int(message_id), live_caption(part, topic=topic)
+                    )
+                    print(
+                        f"{digest_title(topic)}: без изменений "
+                        "(время проверки обновлено)."
+                    )
+                except TelegramError as exc:
+                    log.warning(
+                        "Живой дайджест: не удалось обновить подпись %s: %s",
+                        message_id,
+                        exc,
+                    )
+                    print(f"{digest_title(topic)}: без изменений.")
+                continue
+
+            caption = live_caption(part, topic=topic)
+            new_id = None
+            if message_id:
+                try:
+                    notifier.edit_message_document(
+                        int(message_id), path, caption
+                    )
+                    new_id = int(message_id)
+                except TelegramError as exc:
+                    log.warning(
+                        "Живой дайджест: сообщение %s не обновилось (%s), "
+                        "пересылаю новым",
+                        message_id,
+                        exc,
+                    )
+                    try:
+                        notifier.delete_message(int(message_id))
+                    except TelegramError as delete_exc:
+                        log.warning(
+                            "Живой дайджест: не удалось удалить %s: %s",
+                            message_id,
+                            delete_exc,
+                        )
+                    result = notifier.send_document(
+                        path, caption, message_thread_id=thread or None
+                    )
+                    new_id = (result or {}).get("message_id")
+            else:
+                result = notifier.send_document(
+                    path, caption, message_thread_id=thread or None
+                )
+                new_id = (result or {}).get("message_id")
+
+            if new_id:
+                current = db.get_state(f"digest_live_message_{key}") or ""
+                if message_id and current != message_id:
+                    print(
+                        f"{digest_title(topic)}: сообщение уже заменено "
+                        "другим прогоном — состояние не трогаю."
+                    )
+                else:
+                    db.set_state(f"digest_live_message_{key}", str(new_id))
+                    db.set_state(f"digest_live_hash_{key}", signature)
+                    print(
+                        f"Обновлено: {digest_title(topic)} — "
+                        f"сообщение {new_id}"
+                    )
+            else:
+                print(f"Не удалось отправить: {digest_title(topic)}")
+        db.set_state("digest_live_at", now_iso())
+        return 0
+    except Exception:
+        log.exception("Ошибка живого дайджеста")
+        return 1
+    finally:
+        if notifier is not None:
+            notifier.close()
+        db.close()
+        lock.release()
+
+
+def _run_digest(config: Config, args: argparse.Namespace) -> int:
+    """Build the review digest and optionally send it to Telegram."""
+    from tender_bot.digest_v2 import (
+        build_digest,
+        digest_title,
+        render_caption,
+        render_short_caption,
+        select_topic,
+        topics_in,
+        write_digest_html,
+    )
+
+    db = Database(config.db_path)
+    notifier = None
+    try:
+        db.init()
+        last_sent = db.get_state("digest_v2_last_at")
+        data = build_digest(db, hours=args.digest_hours, since=last_sent)
+
+        # Refresh bid protocols before building the file: every send answers
+        # "who has already submitted and at what price".
+        if not args.no_protocols:
+            from tender_bot.http import HttpClient
+            from tender_bot.protocols import ProtocolFetcher
+
+            client = HttpClient(config.base_url, timeout=config.request_timeout)
+            try:
+                fetcher = ProtocolFetcher(client)
+                stats = fetcher.refresh(db, data.items)
+                # Archive protocols can be published days after the deadline;
+                # a daily check catches them without re-reading every hour.
+                archived = fetcher.refresh(db, data.archive, cache_hours=24)
+                for key in stats:
+                    stats[key] += archived[key]
+                if stats["checked"]:
+                    print(
+                        f"Заявки: проверено {stats['checked']} "
+                        f"(с предложениями {stats['with_bids']}, "
+                        f"не опубликовано {stats['pending']}, "
+                        f"пусто {stats['empty']}, ошибок {stats['errors']})"
+                    )
+                    data = build_digest(
+                        db, hours=args.digest_hours, since=last_sent
+                    )
+            except Exception:  # noqa: BLE001 - protocols must not block the digest
+                log.exception("Ошибка проверки протоколов")
+            finally:
+                client.close()
+
+        targets = _digest_targets(config, args)
+        if targets:
+            print("Темы: " + ", ".join(
+                f"{digest_title(topic)} → {thread}" for topic, thread in targets
+            ))
+        path = write_digest_html(data, config)
+        counts = data.counts
+        print()
+        print("=" * 68)
+        print(
+            f"Файл: активных {len(data.items)} "
+            f"(новых {len(data.new_items)}) · "
+            f"без географии {len(data.unresolved)} · "
+            f"архив {len(data.archive)}"
+        )
+        print(
+            f"  участвовать {counts['participate']} · "
+            f"проверить {counts['check']} · "
+            f"не участвовать {counts['decline']}"
+        )
+        present = topics_in(data)
+        if present:
+            print(
+                "  по темам: "
+                + ", ".join(
+                    f"{digest_title(topic)} {sum(1 for item in data.items + data.urgent if item.topic == topic)}"
+                    for topic in present
+                )
+            )
+        print(f"HTML: {path}")
+        print("=" * 68)
+        print(re.sub(r"<[^>]+>", "", render_caption(data)))
+
+        if args.digest_send:
+            if not data.items and not data.unresolved and not data.archive:
+                print("Данных нет — сообщение не отправляю.")
+                return 0
+            # One file per day: a re-send inside the window would repeat the
+            # same list and only add noise.
+            if not args.digest_force and not data.new_items and last_sent:
+                from datetime import datetime
+
+                try:
+                    last_at = datetime.fromisoformat(last_sent)
+                except ValueError:
+                    last_at = None
+                if (
+                    last_at is not None
+                    and (datetime.now() - last_at).total_seconds()
+                    < args.digest_hours * 3600
+                ):
+                    print("Новых тендеров с прошлой отправки нет — не повторяю.")
+                    return 0
+            if not config.telegram_enabled:
+                print("Telegram отключён (TELEGRAM_ENABLED=false).")
+                return 1
+            from tender_bot.telegram import TelegramNotifier
+
+            notifier = TelegramNotifier(
+                config.telegram_bot_token, config.telegram_chat_id
+            )
+            sent = 0
+            if targets:
+                for topic, thread in targets:
+                    part = select_topic(data, topic)
+                    if not part.items and not part.unresolved and not part.archive:
+                        continue
+                    # One full report (all categories), opened on the tab of the
+                    # thread it was sent to. The caption still describes only
+                    # that thread's tenders.
+                    topic_path = write_digest_html(
+                        data, config, topic=topic, default_topic=topic
+                    )
+                    result = notifier.send_document(
+                        topic_path,
+                        render_short_caption(part, topic=topic),
+                        message_thread_id=thread or None,
+                    )
+                    _remember_live_message(
+                        db, topic or "all", result, data
+                    )
+                    sent += 1
+                    print(
+                        f"Отправлено: {digest_title(topic)} — полный файл, "
+                        f"вкладка {digest_title(topic)}, активных в теме "
+                        f"{len(part.items)} (thread {thread})"
+                    )
+                if not sent:
+                    print("По темам нечего отправлять.")
+                    return 0
+            else:
+                thread = (
+                    args.digest_thread
+                    or config.deep_alert_thread_id
+                    or config.telegram_alert_thread_id
+                    or 0
+                )
+                result = notifier.send_document(
+                    path,
+                    render_short_caption(data),
+                    message_thread_id=thread or None,
+                )
+                _remember_live_message(db, "all", result, data)
+                print(f"Отправлено в Telegram (thread {thread or 'общий'}).")
+            db.set_state(
+                "digest_v2_last_at",
+                data.created_at.isoformat(timespec="seconds"),
+            )
+        return 0
+    except Exception:
+        log.exception("Ошибка сборки дайджеста")
+        return 1
+    finally:
+        if notifier is not None:
+            notifier.close()
+        db.close()
+
+
+def _run_review(config: Config, args: argparse.Namespace) -> int:
+    """Process the v2 review queue and print the three-state decisions."""
+    from tender_bot.review import STATE_LABELS, ReviewRunner
+
+    db = Database(config.db_path)
+    runner = ReviewRunner(config, db)
+
+    def show(job, outcome) -> None:
+        price = f"{outcome.price_byn:,.2f}" if outcome.price_byn else "—"
+        margin = (
+            f"{outcome.margin_byn:+,.2f}"
+            if outcome.margin_byn is not None
+            else "—"
+        )
+        print(
+            f"  {job['external_id']}  {outcome.label:14}"
+            f"  цена {price:>14}  маржа {margin:>12}"
+            f"  {outcome.reason[:80]}"
+        )
+
+    runner.on_done = show
+    try:
+        print()
+        print("=" * 78)
+        print(
+            "Очередь v2 — разбор"
+            + (f", лимит {args.review_limit}" if args.review_limit else "")
+        )
+        print("=" * 78)
+        processed = runner.run(limit=args.review_limit)
+        if not processed:
+            print("Очередь пуста.")
+            print("=" * 78)
+            return 0
+
+        counts = {}
+        for _job, outcome in processed:
+            counts[outcome.state] = counts.get(outcome.state, 0) + 1
+        print("-" * 78)
+        print(f"Разобрано: {len(processed)}")
+        for state in ("participate", "check", "decline"):
+            if counts.get(state):
+                print(f"  {STATE_LABELS[state]:14} {counts[state]}")
+        errors = sum(1 for _job, outcome in processed if outcome.error)
+        print(f"  с ошибками     {errors}")
+        print("=" * 78)
+        return 1 if errors == len(processed) else 0
+    except Exception:
+        log.exception("Ошибка разбора очереди")
+        return 1
+    finally:
+        runner.close()
+
+
+def _gpu_busy(config: Config) -> bool:
+    """True when a deep review/job holds the GPU lock right now."""
+    lock = SingleInstanceLock(config.data_dir / "deep.lock")
+    if lock.acquire():
+        lock.release()
+        return False
+    return True
+
+
+def _run_gate_sync(config: Config, args: argparse.Namespace) -> int:
+    """Persist gate verdicts and enqueue the passing tenders for review."""
+    from tender_bot.gate import GateRules, TenderGate, sync_pass
+
+    db = Database(config.db_path)
+    llm = None
+    lifecycle = None
+    resolver = None
+    try:
+        db.init()
+        if args.gate_agent and _gpu_busy(config):
+            # The geography agent would start a second model next to Qwen.
+            print("Идёт глубокий разбор — шлюз пропущен, чтобы не грузить GPU дважды.")
+            return 0
+        scope_judge = None
+        scope_mode = "off"
+        if args.gate_agent:
+            llm, lifecycle, resolver = _start_geo_agent(config)
+            if config.scope_mode != "off":
+                from tender_bot.scope import ScopeJudge
+
+                scope_judge = ScopeJudge(llm, cache=db)
+                scope_mode = config.scope_mode
+        elif config.scope_mode != "off":
+            print(
+                "SCOPE_MODE задан, но --gate-agent не указан: "
+                "ИИ-классификатор профиля не запускаю."
+            )
+
+        rules = GateRules.load(config.root / "config" / "gate.json")
+        gate = TenderGate(
+            rules,
+            geo_resolver=resolver,
+            scope_judge=scope_judge,
+            scope_mode=scope_mode,
+        )
+        result = sync_pass(db, gate=gate, window_days=config.lookback_days)
+        stats = db.review_queue_stats()
+
+        print()
+        print("=" * 68)
+        print(
+            f"Шлюз v2 — синхронизация, окно {config.lookback_days} дн."
+            f"{' (с гео-агентом)' if resolver else ' (только правила)'}"
+            f"{f', профиль ИИ: {scope_mode}' if scope_judge else ''}"
+        )
+        print("=" * 68)
+        print(f"Проверено: {result.total}")
+        print(f"  прошли       : {result.passed}")
+        print(f"  на проверку  : {result.checks}")
+        print(f"  отсеяно      : {result.rejected}")
+        print(f"  поставлено в очередь: {result.queued}")
+        print(f"  уже были в очереди  : {result.already_queued}")
+        if scope_judge is not None:
+            print(
+                f"  ИИ-профиль          : да {result.scope_yes}, "
+                f"нет {result.scope_no}, "
+                f"спорных {result.scope_borderline}, "
+                f"ошибок {result.scope_unknown}"
+            )
+            if scope_mode == "shadow":
+                print(
+                    f"  shadow              : правила отсеяли бы "
+                    f"{result.scope_would_pass} тендер(ов), которые ИИ считает "
+                    f"нашими; пропустили бы {result.scope_would_reject}, "
+                    f"которые ИИ считает чужими"
+                )
+        print(
+            "Очередь разбора: "
+            f"ожидают {stats.get('pending', 0)}, "
+            f"в работе {stats.get('running', 0)}, "
+            f"готово {stats.get('done', 0)}, "
+            f"ошибок {stats.get('error', 0)}"
+        )
+        pending = db.review_queue_items("pending", limit=10)
+        if pending:
+            print("\nПервые в очереди:")
+            for item in pending:
+                row = db.conn.execute(
+                    "SELECT title, deadline, price_byn FROM tenders "
+                    "WHERE source = ? AND external_id = ?",
+                    (item["source"], item["external_id"]),
+                ).fetchone()
+                title = (row["title"] if row else "") or ""
+                deadline = (row["deadline"] if row else "") or ""
+                price = row["price_byn"] if row else None
+                price_text = f"{price:,.2f} BYN" if price else "—"
+                print(
+                    f"  [{item['priority']:5.1f}] {deadline:>10}  "
+                    f"{price_text:>16}  {title[:60]}"
+                )
+        print("=" * 68)
+        return 0
+    except Exception:
+        log.exception("Ошибка синхронизации шлюза")
+        return 1
+    finally:
+        if lifecycle is not None:
+            lifecycle.stop()
+        if llm is not None:
+            llm.close()
+        db.close()
+
+
+def _run_gate_dry_run(config: Config, args: argparse.Namespace) -> int:
+    """Evaluate the v2 gate over stored tenders without changing anything."""
+    from tender_bot.gate import GateRules, TenderGate, dry_run
+
+    db = Database(config.db_path)
+    rules = GateRules.load(config.root / "config" / "gate.json")
+    llm = None
+    lifecycle = None
+    resolver = None
+    try:
+        db.init()
+        scope_judge = None
+        scope_mode = "off"
+        if args.gate_agent:
+            llm, lifecycle, resolver = _start_geo_agent(config)
+            if config.scope_mode != "off":
+                from tender_bot.scope import ScopeJudge
+
+                scope_judge = ScopeJudge(llm, cache=db)
+                scope_mode = config.scope_mode
+        elif config.scope_mode != "off":
+            print(
+                "SCOPE_MODE задан, но --gate-agent не указан: "
+                "ИИ-классификатор профиля не запускаю."
+            )
+
+        gate = TenderGate(
+            rules,
+            geo_resolver=resolver,
+            scope_judge=scope_judge,
+            scope_mode=scope_mode,
+        )
+        result = dry_run(db, gate=gate, window_days=config.lookback_days)
+
+        print()
+        print("=" * 68)
+        print(
+            f"Шлюз v2 — сухой прогон, окно {config.lookback_days} дн."
+            f"{' (с гео-агентом)' if resolver else ' (только правила)'}"
+            f"{f', профиль ИИ: {scope_mode}' if scope_judge else ''}"
+        )
+        print("=" * 68)
+        print(f"Проверено: {result.total}")
+        print(f"  пройдут на разбор : {len(result.passed)}")
+        print(f"  на проверку       : {len(result.checks)}")
+        print(f"  отсеяно           : {len(result.rejected)}")
+        if resolver is None:
+            print(f"  (мини-агенту нужно: {result.agent_needed})")
+        if scope_judge is not None:
+            print(
+                f"  ИИ-профиль        : да {result.scope_yes}, "
+                f"нет {result.scope_no}, "
+                f"спорных {result.scope_borderline}, "
+                f"ошибок {result.scope_unknown}"
+            )
+            if scope_mode == "shadow":
+                print(
+                    f"  shadow            : правила отсеяли бы "
+                    f"{result.scope_would_pass}, ИИ считает нашими; "
+                    f"пропустили бы {result.scope_would_reject}, ИИ считает чужими"
+                )
+        print(f"Итого за проход: {result.daily_passed}")
+
+        if result.reject_reasons:
+            print("\nПричины отсева:")
+            for reason, count in sorted(
+                result.reject_reasons.items(), key=lambda kv: -kv[1]
+            ):
+                print(f"  {count:5}  {reason}")
+
+        if result.passed:
+            print(f"\nПройдут ({len(result.passed)}):")
+            for tender, decision in result.passed[:40]:
+                print(
+                    f"  [{decision.days_left} дн.] "
+                    f"{tender.display_price:>14}  "
+                    f"{tender.okrb or '—':<14} "
+                    f"{(tender.title or '')[:80]}"
+                )
+            if len(result.passed) > 40:
+                print(f"  … ещё {len(result.passed) - 40}")
+
+        if result.checks:
+            print(f"\nНа проверку ({len(result.checks)}):")
+            for tender, decision in result.checks[:20]:
+                print(
+                    f"  [{decision.days_left} дн.] {tender.external_id}  "
+                    f"{(tender.delivery_place or '—')[:50]}  "
+                    f"{(tender.title or '')[:60]}"
+                )
+            if len(result.checks) > 20:
+                print(f"  … ещё {len(result.checks) - 20}")
+        print("=" * 68)
+        return 0
+    except Exception:
+        log.exception("Ошибка сухого прогона шлюза")
+        return 1
+    finally:
+        if lifecycle is not None:
+            lifecycle.stop()
+        if llm is not None:
+            llm.close()
         db.close()
 
 
@@ -156,7 +1232,21 @@ def _run_check(config: Config) -> int:
         print(f"Ошибка конфигурации: {exc}")
         return 1
     try:
-        return 0 if service.check() else 1
+        ok = service.check()
+        try:
+            import psutil
+
+            total_gb = psutil.virtual_memory().total / 1024**3
+            if total_gb < 24:
+                print(
+                    f"RAM: {total_gb:.0f} ГБ — для глубокого разбора Qwen "
+                    "нужен GPU с 8+ ГБ VRAM или 32 ГБ RAM (модель ~17 ГБ)"
+                )
+            else:
+                print(f"RAM: {total_gb:.0f} ГБ")
+        except Exception:  # noqa: BLE001 - a diagnostic must not fail the check
+            pass
+        return 0 if ok else 1
     finally:
         service.close()
 
@@ -433,6 +1523,17 @@ def _main(argv: list[str] | None = None) -> int:
             args.deep,
             args.worker,
             args.worker_once,
+            args.gate_dry_run,
+            args.gate_sync,
+            args.review,
+            args.collect,
+            args.price_check,
+            args.price_scan,
+            args.search_check,
+            args.digest,
+            args.digest_live,
+            args.export_outcomes is not None,
+            args.init_client,
         ]
     ):
         args.once = True
@@ -448,17 +1549,46 @@ def _main(argv: list[str] | None = None) -> int:
     if args.days is not None:
         config = replace(config, lookback_days=args.days)
 
-    setup_logging(config.logs_dir, config.log_retention_days, verbose=args.verbose)
+    setup_logging(
+        config.logs_dir,
+        config.log_retention_days,
+        verbose=args.verbose,
+        # The button worker runs for days and must not compete with the
+        # scheduled cycle for the same rotating log file on Windows.
+        filename="worker.log" if (args.worker or args.worker_once) else "tender_bot.log",
+    )
     log.info("tender_bot %s", __version__)
 
+    if args.init_client:
+        return _run_init_client(config, args)
     if args.stats:
         return _run_stats(config)
+    if args.export_outcomes is not None:
+        return _run_export_outcomes(config, args)
     if args.status:
         return _run_status(config)
     if args.test_telegram:
         return _run_test_telegram(config)
     if args.check:
         return _run_check(config)
+    if args.gate_dry_run:
+        return _run_gate_dry_run(config, args)
+    if args.collect:
+        return _run_collect(config, args)
+    if args.gate_sync:
+        return _run_gate_sync(config, args)
+    if args.review:
+        return _run_review(config, args)
+    if args.price_check:
+        return _run_price_check(config, args.price_check)
+    if args.price_scan:
+        return _run_price_scan(config)
+    if args.search_check:
+        return _run_search_check(config, args.search_check)
+    if args.digest_live:
+        return _run_digest_live(config, args)
+    if args.digest:
+        return _run_digest(config, args)
     if args.worker or args.worker_once:
         return _run_worker(config, args)
     if args.deep:

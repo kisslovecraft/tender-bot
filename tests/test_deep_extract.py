@@ -31,6 +31,98 @@ def test_extract_all_prioritizes_estimate_and_defect_documents(
     ]
 
 
+def test_extract_all_reads_head_of_every_document_when_budget_is_spent(
+    tmp_path: Path,
+) -> None:
+    documents = []
+    for index in range(3):
+        path = tmp_path / f"doc{index}.txt"
+        path.write_text("данные " * 1000, encoding="utf-8")
+        documents.append({"name": f"doc{index}.txt", "path": str(path)})
+
+    results = extract_all(
+        documents, max_chars_per_doc=4000, max_total_chars=4000
+    )
+
+    assert len(results) == 3
+    assert 4000 <= results[0].chars <= 4020
+    assert results[1].chars > 0
+    assert results[2].chars > 0
+    assert results[1].truncated is True
+    assert "общий лимит" in results[1].note
+    assert all(item.status in {"partial", "read"} for item in results)
+
+
+def test_extract_all_reads_1c_binary_and_labels_it(tmp_path: Path) -> None:
+    path = tmp_path / "cic1636.fdb"
+    path.write_bytes(b"\x00\x01" + "Смета работ и материалов".encode("cp1251") + b"\x00" * 12)
+
+    result = extract_all([{"name": "cic1636.fdb", "path": str(path)}])[0]
+
+    assert result.chars > 0
+    assert result.status == "binary"
+    assert "Firebird" in result.purpose
+    assert "извлечены строки" in result.note
+
+
+def test_extract_all_reads_zip_with_1c_database(tmp_path: Path) -> None:
+    path = tmp_path / "cic1636.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            "cic1636.fdb",
+            b"\x00\x01" + "Смета работ и материалов".encode("cp1251"),
+        )
+
+    result = extract_all([{"name": "cic1636.zip", "path": str(path)}])[0]
+
+    assert result.chars > 0
+    assert result.purpose == "архив баз 1С"
+    assert "Firebird" in result.note
+
+
+def test_extract_all_indexes_purpose_and_status(tmp_path: Path) -> None:
+    path = tmp_path / "smeta-rabot.txt"
+    path.write_text("Смета работ\nИтого 1 000,00 BYN", encoding="utf-8")
+
+    result = extract_all([{"name": "smeta-rabot.txt", "path": str(path)}])[0]
+
+    assert result.purpose.startswith("смета")
+    assert result.status in {"read", "partial"}
+    assert result.chars > 0
+
+
+def test_looks_like_real_text_rejects_transliterated_scan() -> None:
+    from tender_bot.deep.extract import looks_like_real_text
+
+    garbage = (
+        "Tpeanapwreanuan emera Ne 2 | AokyMenranun AN 2 | KOMIICKCa 110 "
+        "OObeKTy | rpoiicrsa | hapa | aapeey: rat. ya. | He yUTeHHbIe B "
+        "COCTABE OCHOBHLIX | Tapuousiii paspaa"
+    )
+    real = (
+        "Требования к производству работ по объекту. Заказчик предоставляет "
+        "проектную документацию и смету. Подрядчик выполняет работы в срок "
+        "по договору, обеспечивает материалы и вывоз мусора."
+    )
+
+    assert looks_like_real_text(garbage) is False
+    assert looks_like_real_text(real) is True
+
+
+def test_document_status_marks_unsupported_and_ocr_failure() -> None:
+    from tender_bot.deep.extract import ExtractedDocument, document_status
+
+    unsupported = ExtractedDocument(
+        name="base.ibd", path="base.ibd", note="формат не поддерживается"
+    )
+    failed = ExtractedDocument(
+        name="scan.pdf", path="scan.pdf", note="текст не распознан"
+    )
+
+    assert document_status(unsupported) == "unsupported"
+    assert document_status(failed) == "ocr_failed"
+
+
 def _write_docx(path: Path, text: str = "Песок строительный") -> None:
     xml = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

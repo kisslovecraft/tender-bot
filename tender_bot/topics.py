@@ -19,6 +19,8 @@ Regional rules (matching is done on the delivery place / region text):
 
 import re
 
+from .railway import is_railway_work
+
 TOPIC_RAILWAY = "railway"
 TOPIC_CONSTRUCTION = "construction"
 TOPIC_EQUIPMENT = "equipment"
@@ -60,28 +62,24 @@ _TOPIC_ALIASES = {
     "аренда": TOPIC_EQUIPMENT,
 }
 
-_RAILWAY_TEXT_KEYWORDS = (
-    "железнодорож",
-    "рельс",
-    "шпал",
-    "стрелочн",
-    "переезд",
-    "тупик",
-    "вагон",
-    "сцепк",
-)
-
 _EQUIPMENT_CATEGORY_KEYWORDS = (
     "техник",
     "аренд",
     "перевоз",
+    "грузоперевоз",
     "сыпуч",
-    "песок",
-    "щеб",
+    "инертн",
 )
 
-_EQUIPMENT_TITLE_KEYWORDS = (
-    # Своя техника и её аренда.
+# Unambiguous signals that the tender is about our equipment or hauling.
+# Bare material words are deliberately not here: «утеплитель» contains
+# «плит», «пищеблок» contains «щеб», and «оконный блок» is a repair, not a
+# material we haul. Those used to route building repairs into the equipment
+# topic.
+_EQUIPMENT_STRONG_KEYWORDS = (
+    "аренд",
+    "техник",
+    "перевоз",
     "манипулятор",
     "экскаватор",
     "погрузчик",
@@ -92,30 +90,62 @@ _EQUIPMENT_TITLE_KEYWORDS = (
     "генератор",
     "виброплит",
     "отбойн",
-    "аренд",
-    "кран",
-    # Материалы, которые возим/разгружаем своей техникой (манипулятор,
-    # самосвал): сыпучие и крупногабаритные.
-    "пес",
-    "щеб",
-    "грави",
-    "пгс",
-    "грунт",
-    "керамз",
-    "отсев",
-    "инертн",
     "сыпуч",
-    "жби",
-    "железобетон",
-    "плит",
-    "перекрыт",
-    "бытовк",
-    "блок",
-    "кирпич",
-    "бетон",
-    "бордюр",
-    "лоток",
-    "смесь",
+    "инертн",
+)
+
+# Works: if the title is a repair/build job, it belongs to construction even
+# when a material word is present («замена утеплителя на кровле»).
+_WORK_MARKERS = (
+    "ремонт",
+    "замен",
+    "монтаж",
+    "устройств",
+    "строительн",
+    "возведен",
+    "реконструкц",
+    "отделк",
+    "укладк",
+    "демонтаж",
+    "снос",
+    "кровл",
+    "фасад",
+    "отоплен",
+    "водоснабж",
+    "канализац",
+    "электромонтаж",
+    "благоустройств",
+    "утеплен",
+    "остеклен",
+    "штукатур",
+    "покрас",
+    "надзор",
+    "обследован",
+    "проектирован",
+    "изыскан",
+)
+
+# Bulk materials our own trucks haul. Word boundaries matter: «щебень» is a
+# material, «пищеблок» is a school canteen; «плиты» are slabs, «утеплитель»
+# is insulation. Only used when no work marker was found.
+_MATERIAL_PATTERNS = (
+    r"\bпес(?:ок|ка|ку|ком|ке|чан\w*)?",
+    r"\bщеб(?:ень|ня|ню|нем|не)?",
+    r"\bграви\w*",
+    r"\bпгс\b",
+    r"\bгрунт(?:а|у|ом|е)?\b",
+    r"\bкерамзит\w*",
+    r"\bотсев\w*",
+    r"\bжби\b",
+    r"\bжелезобетон\w*",
+    r"\bплит(?!к)\w*",
+    r"\bперекрыти\w*",
+    r"\bкирпич\w*",
+    r"\bбетон\w*",
+    r"\bбордюр\w*",
+    r"\bлотк(?:а|и|ов|ам)?\b",
+    r"\bсмес(?:ь|и|ью|ей)\b",
+    r"\bбытовк\w*",
 )
 
 
@@ -145,6 +175,36 @@ def normalize_topic(value: str | None) -> str:
     return ""
 
 
+def topic_for_text(title: str | None, category: str = "") -> str:
+    """Keyword routing for analyses without an AI topic (v2 deep review).
+
+    Same permissive rules as the legacy fallback: a suitable tender is never
+    dropped, it just lands in the closest topic.
+    """
+    text = (title or "").strip().lower().replace("ё", "е")
+    cat = (category or "").strip().lower().replace("ё", "е")
+
+    if is_railway_work(text, cat):
+        return TOPIC_RAILWAY
+
+    if any(
+        re.search(rf"\b{keyword}", cat)
+        for keyword in _EQUIPMENT_CATEGORY_KEYWORDS
+    ):
+        return TOPIC_EQUIPMENT
+    if any(
+        re.search(rf"\b{keyword}", text)
+        for keyword in _EQUIPMENT_STRONG_KEYWORDS
+    ):
+        return TOPIC_EQUIPMENT
+    if any(marker in text for marker in _WORK_MARKERS):
+        return TOPIC_CONSTRUCTION
+    if any(re.search(pattern, text) for pattern in _MATERIAL_PATTERNS):
+        return TOPIC_EQUIPMENT
+
+    return TOPIC_CONSTRUCTION
+
+
 def _assign_topic_by_keywords(result) -> str:
     """Fallback routing for analyses without an AI topic.
 
@@ -152,20 +212,9 @@ def _assign_topic_by_keywords(result) -> str:
     permissive on purpose — a suitable tender is never dropped, it just lands
     in the closest topic.
     """
-    category = (result.analysis.category or "").strip().lower()
-    title = (result.tender.title or "").strip().lower()
-
-    if category.startswith("жд") or "железнодорож" in category:
-        return TOPIC_RAILWAY
-    if any(keyword in title for keyword in _RAILWAY_TEXT_KEYWORDS):
-        return TOPIC_RAILWAY
-
-    if any(keyword in category for keyword in _EQUIPMENT_CATEGORY_KEYWORDS):
-        return TOPIC_EQUIPMENT
-    if any(keyword in title for keyword in _EQUIPMENT_TITLE_KEYWORDS):
-        return TOPIC_EQUIPMENT
-
-    return TOPIC_CONSTRUCTION
+    return topic_for_text(
+        result.tender.title, getattr(result.analysis, "category", "") or ""
+    )
 
 
 def assign_topic(result) -> str:

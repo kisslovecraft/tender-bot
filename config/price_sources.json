@@ -1,0 +1,36 @@
+{
+  "_comment": "Источники цен для агента-сметчика. Обход — только по разрешённым robots.txt страницам. discover=true — обход категорий и карточек каталога; sitemap — обход по sitemap с фильтром по ключевым словам; search_url — поиск по запросу, если robots разрешает.",
+  "min_interval_seconds": 2,
+  "sources": [
+    {
+      "name": "Deal.by (стройматериалы)",
+      "url": "https://deal.by/Stroitelnye-materialy.html",
+      "enabled": true,
+      "discover": true,
+      "max_pages": 70,
+      "link_prefixes": ["/p"]
+    },
+    {
+      "name": "Астравит (Витебск)",
+      "url": "https://astravit.by/",
+      "enabled": true,
+      "discover": true,
+      "max_pages": 60,
+      "link_prefixes": ["/g"]
+    },
+    {
+      "name": "Стройка.by",
+      "url": "https://www.stroyka.by",
+      "enabled": false,
+      "sitemap": "https://www.stroyka.by/sitemap.xml",
+      "max_pages": 80,
+      "keywords": ["gipsokarton", "shtukatur", "gruntov", "krovl", "uteplit"]
+    },
+    {
+      "name": "Kufar",
+      "url": "https://www.kufar.by",
+      "enabled": false,
+      "search_url": "https://www.kufar.by/l?query={query}"
+    }
+  ]
+}

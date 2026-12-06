@@ -82,14 +82,14 @@ def test_command_appends_host_and_port(monkeypatch, config):
             config,
             deep_ai_url="http://127.0.0.1:8081",
             deep_llama_executable="llama",
-            deep_llama_args=("serve", "-hf", "org/model"),
+            deep_llama_args=("-hf", "org/model"),
         )
     )
 
     command = qwen._command()
 
     assert command[0] == "C:\\tools\\llama.exe"
-    assert command[1:4] == ["serve", "-hf", "org/model"]
+    assert command[1:3] == ["-hf", "org/model"]
     assert command[-4:] == ["--host", "127.0.0.1", "--port", "8081"]
 
 

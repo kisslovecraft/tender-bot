@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parent.parent
 # Qwen used by the deep-analysis worker. The port is appended from DEEP_AI_URL,
 # so it is deliberately not part of the default argument list.
 DEFAULT_DEEP_LLAMA_ARGS = (
-    "serve",
     "-hf",
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-IQ4_XS",
     "-ngl",
@@ -168,17 +167,20 @@ class Config:
     deep_model_hint: str = "qwen"
     deep_min_score: int = 6
     deep_max_documents: int = 12
-    deep_max_file_mb: int = 25
-    deep_max_chars_per_doc: int = 12000
-    deep_max_total_chars: int = 24000
+    deep_max_file_mb: int = 40
+    deep_max_chars_per_doc: int = 60000
+    deep_max_total_chars: int = 600000
+    digest_live_cache_hours: float = 1.0
+    deep_max_prompt_tokens: int = 9000
+    deep_distill: bool = True
     deep_ttl_days: int = 7
     deep_timeout: float = 900.0
-    deep_num_predict: int = 2600
+    deep_num_predict: int = 4000
     deep_alert_thread_id: int = 0
     deep_vision: bool = True
     deep_ocr: bool = True
     deep_ocr_engine: str = "auto"
-    deep_ocr_max_pages: int = 12
+    deep_ocr_max_pages: int = 25
     deep_ocr_dpi: int = 300
     deep_ocr_languages: tuple[str, ...] = ("ru", "en-US")
     deep_ocr_psm: int = 3
@@ -186,6 +188,26 @@ class Config:
     deep_tessdata_dir: Path = field(
         default_factory=lambda: ROOT / "data" / "tessdata"
     )
+    # Web prices for the estimator agent (see config/price_sources.json).
+    deep_price_web: bool = True
+    deep_price_sources_path: Path = field(
+        default_factory=lambda: ROOT / "config" / "price_sources.json"
+    )
+    deep_price_cache_hours: float = 24.0
+    deep_price_llm_estimate: bool = True
+    # Yandex Search API: looks up prices for positions the catalog and the
+    # supplier pages could not price. Requires a billing account and the
+    # yc.search-api.execute key scope.
+    search_web: bool = True
+    # auto = Yandex when its key is set, otherwise SerpApi.
+    search_provider: str = "auto"
+    serper_api_key: str = ""
+    serpapi_key: str = ""
+    yandex_search_api_key: str = ""
+    yandex_search_folder_id: str = ""
+    search_web_max_results: int = 3
+    search_web_cache_hours: float = 168.0
+    search_web_timeout: float = 30.0
 
     # Shared AI lock and the Telegram button worker. These have defaults so
     # existing configs and tests keep working without new env variables.
@@ -201,10 +223,16 @@ class Config:
     deep_start_timeout: float = 180.0
     deep_lock_wait_seconds: float = 7200.0
     deep_button_cooldown_minutes: int = 60
-    deep_button_max_age_hours: int = 12
+    deep_button_max_age_hours: int = 0
     deep_worker_poll_timeout: int = 25
     deep_worker_queue_interval: float = 3.0
     deep_job_stale_hours: int = 6
+    # off = rules only; shadow = ask the model but keep the rules decision;
+    # on = use the AI scope verdict together with the deterministic facts.
+    scope_mode: str = "off"
+    # Human-readable collection region for logs and listing labels. The id
+    # comes from goszakupki's own region filter (VITEBSK_REGION_ID/REGION_ID).
+    region_name: str = "Витебская область"
 
     @classmethod
     def load(cls, env_path: str | Path | None = None) -> "Config":
@@ -223,7 +251,10 @@ class Config:
             max_retries=_int(os.getenv("MAX_RETRIES"), 3),
             max_pages_per_query=_int(os.getenv("MAX_PAGES_PER_QUERY"), 300),
             max_pages_per_keyword=_int(os.getenv("MAX_PAGES_PER_KEYWORD"), 10),
-            vitebsk_region_id=_int(os.getenv("VITEBSK_REGION_ID"), 2),
+            vitebsk_region_id=_int(
+                os.getenv("REGION_ID") or os.getenv("VITEBSK_REGION_ID"), 2
+            ),
+            region_name=os.getenv("REGION_NAME", "Витебская область").strip(),
             extra_keywords=_list(os.getenv("EXTRA_KEYWORDS")),
             positive_keywords=_list(os.getenv("POSITIVE_KEYWORDS")),
             negative_keywords=_list(os.getenv("NEGATIVE_KEYWORDS")),
@@ -307,12 +338,15 @@ class Config:
             deep_model_hint=os.getenv("DEEP_MODEL_HINT", "qwen").strip(),
             deep_min_score=_int(os.getenv("DEEP_MIN_SCORE"), 6),
             deep_max_documents=_int(os.getenv("DEEP_MAX_DOCUMENTS"), 12),
-            deep_max_file_mb=_int(os.getenv("DEEP_MAX_FILE_MB"), 25),
-            deep_max_chars_per_doc=_int(os.getenv("DEEP_MAX_CHARS_PER_DOC"), 12000),
-            deep_max_total_chars=_int(os.getenv("DEEP_MAX_TOTAL_CHARS"), 24000),
+            deep_max_file_mb=_int(os.getenv("DEEP_MAX_FILE_MB"), 40),
+            deep_max_chars_per_doc=_int(os.getenv("DEEP_MAX_CHARS_PER_DOC"), 60000),
+            deep_max_total_chars=_int(os.getenv("DEEP_MAX_TOTAL_CHARS"), 600000),
+        digest_live_cache_hours=_float(os.getenv("DIGEST_LIVE_CACHE_HOURS"), 1.0),
+            deep_max_prompt_tokens=_int(os.getenv("DEEP_MAX_PROMPT_TOKENS"), 9000),
+            deep_distill=_bool(os.getenv("DEEP_DISTILL"), True),
             deep_ttl_days=_int(os.getenv("DEEP_TTL_DAYS"), 7),
             deep_timeout=_float(os.getenv("DEEP_TIMEOUT_SECONDS"), 900.0),
-            deep_num_predict=_int(os.getenv("DEEP_NUM_PREDICT"), 2600),
+            deep_num_predict=_int(os.getenv("DEEP_NUM_PREDICT"), 4000),
             deep_alert_thread_id=_int(
                 os.getenv("DEEP_ALERT_THREAD_ID"),
                 _int(os.getenv("TELEGRAM_ALERT_THREAD_ID"), 0),
@@ -322,7 +356,7 @@ class Config:
             deep_ocr_engine=(
                 os.getenv("DEEP_OCR_ENGINE", "auto").strip().lower() or "auto"
             ),
-            deep_ocr_max_pages=_int(os.getenv("DEEP_OCR_MAX_PAGES"), 12),
+            deep_ocr_max_pages=_int(os.getenv("DEEP_OCR_MAX_PAGES"), 25),
             deep_ocr_dpi=_int(os.getenv("DEEP_OCR_DPI"), 300),
             deep_ocr_languages=(
                 tuple(_list(os.getenv("DEEP_OCR_LANGUAGES"))) or ("ru", "en-US")
@@ -332,6 +366,31 @@ class Config:
             deep_tessdata_dir=_path(
                 os.getenv("DEEP_TESSDATA_DIR"), data_dir / "tessdata"
             ),
+            deep_price_web=_bool(os.getenv("DEEP_PRICE_WEB"), True),
+            deep_price_sources_path=_path(
+                os.getenv("DEEP_PRICE_SOURCES"), ROOT / "config" / "price_sources.json"
+            ),
+            deep_price_cache_hours=_float(
+                os.getenv("DEEP_PRICE_CACHE_HOURS"), 24.0
+            ),
+            deep_price_llm_estimate=_bool(
+                os.getenv("DEEP_PRICE_LLM_ESTIMATE"), True
+            ),
+            search_web=_bool(os.getenv("SEARCH_WEB_ENABLED"), True),
+            search_provider=(
+                os.getenv("SEARCH_PROVIDER", "auto").strip().lower() or "auto"
+            ),
+            serper_api_key=os.getenv("SERPER_API_KEY", "").strip(),
+            serpapi_key=os.getenv("SERPAPI_KEY", "").strip(),
+            yandex_search_api_key=os.getenv("YANDEX_SEARCH_API_KEY", "").strip(),
+            yandex_search_folder_id=os.getenv(
+                "YANDEX_SEARCH_FOLDER_ID", ""
+            ).strip(),
+            search_web_max_results=_int(os.getenv("SEARCH_WEB_MAX_RESULTS"), 3),
+            search_web_cache_hours=_float(
+                os.getenv("SEARCH_WEB_CACHE_HOURS"), 168.0
+            ),
+            search_web_timeout=_float(os.getenv("SEARCH_WEB_TIMEOUT"), 30.0),
             ai_lock_wait_seconds=_float(
                 os.getenv("AI_LOCK_WAIT_SECONDS"), 3600.0
             ),
@@ -355,7 +414,7 @@ class Config:
                 os.getenv("DEEP_BUTTON_COOLDOWN_MINUTES"), 60
             ),
             deep_button_max_age_hours=_int(
-                os.getenv("DEEP_BUTTON_MAX_AGE_HOURS"), 12
+                os.getenv("DEEP_BUTTON_MAX_AGE_HOURS"), 0
             ),
             deep_worker_poll_timeout=_int(
                 os.getenv("DEEP_WORKER_POLL_TIMEOUT"), 25
@@ -364,6 +423,9 @@ class Config:
                 os.getenv("DEEP_WORKER_QUEUE_INTERVAL"), 3.0
             ),
             deep_job_stale_hours=_int(os.getenv("DEEP_JOB_STALE_HOURS"), 6),
+            scope_mode=(
+                os.getenv("SCOPE_MODE", "off").strip().lower() or "off"
+            ),
         )
 
     def validate(self) -> None:
@@ -445,6 +507,10 @@ class Config:
             raise ValueError("DEEP_MAX_CHARS_PER_DOC должен быть >= 500")
         if self.deep_max_total_chars < 1000:
             raise ValueError("DEEP_MAX_TOTAL_CHARS должен быть >= 1000")
+        if self.digest_live_cache_hours <= 0:
+            raise ValueError("DIGEST_LIVE_CACHE_HOURS должен быть > 0")
+        if self.deep_max_prompt_tokens < 2000:
+            raise ValueError("DEEP_MAX_PROMPT_TOKENS должен быть >= 2000")
         if self.deep_ttl_days < 1:
             raise ValueError("DEEP_TTL_DAYS должен быть >= 1")
         if self.deep_timeout <= 0:
@@ -476,14 +542,19 @@ class Config:
             raise ValueError("DEEP_LOCK_WAIT_SECONDS должен быть >= 0")
         if self.deep_button_cooldown_minutes < 0:
             raise ValueError("DEEP_BUTTON_COOLDOWN_MINUTES должен быть >= 0")
-        if self.deep_button_max_age_hours < 1:
-            raise ValueError("DEEP_BUTTON_MAX_AGE_HOURS должен быть >= 1")
+        if self.deep_button_max_age_hours < 0:
+            raise ValueError("DEEP_BUTTON_MAX_AGE_HOURS должен быть >= 0")
         if self.deep_worker_poll_timeout < 0:
             raise ValueError("DEEP_WORKER_POLL_TIMEOUT должен быть >= 0")
         if self.deep_worker_queue_interval <= 0:
             raise ValueError("DEEP_WORKER_QUEUE_INTERVAL должен быть > 0")
         if self.deep_job_stale_hours < 1:
             raise ValueError("DEEP_JOB_STALE_HOURS должен быть >= 1")
+        if self.scope_mode not in {"off", "shadow", "on"}:
+            raise ValueError(
+                "SCOPE_MODE должен быть off, shadow или on; "
+                f"получено: {self.scope_mode!r}"
+            )
         if self.deep_autostart:
             if not self.deep_llama_executable:
                 raise ValueError("DEEP_LLAMA_EXECUTABLE не должен быть пустым")

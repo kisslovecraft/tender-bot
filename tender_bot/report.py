@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from .client_profile import client_profile
 from .config import Config
 from .digest import URGENT_DAYS
 from .documents import normalize_documents
@@ -807,7 +808,7 @@ def _render_html(
 <body>
 <header>
   <div class="wrap">
-    <h1>Тендеры для ООО «АЛДЕН-КОРП»</h1>
+    <h1>Тендеры для {_escape(client_profile().company)}</h1>
     <p class="subtitle">Период сбора: {_escape(stats.get('date_from', ''))} — {_escape(stats.get('date_to', ''))} · В списке: все актуальные подходящие{topic_suffix} · Сформировано: {generated}</p>
     <div class="stats">
       <div class="stat"><b>{_escape(stats.get('collected', 0))}</b><span>собрано за окно</span></div>

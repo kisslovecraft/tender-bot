@@ -2,7 +2,7 @@
 setlocal
 
 set "FAILED="
-for %%T in ("TenderBot" "TenderBotRepass" "TenderBotWorker") do (
+for %%T in ("TenderBot" "TenderBotRepass" "TenderBotWorker" "TenderBotCollect" "TenderBotReview") do (
     schtasks /Query /TN %%~T >nul 2>&1
     if errorlevel 1 (
         echo Task %%~T not found.

@@ -383,6 +383,61 @@ def test_delete_webhook_posts(monkeypatch):
     assert kwargs["json"] == {"drop_pending_updates": False}
 
 
+def test_send_document_returns_message_id(tmp_path):
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession(result={"message_id": 77})
+    notifier.session = session  # type: ignore[assignment]
+    path = tmp_path / "digest.html"
+    path.write_text("html", encoding="utf-8")
+
+    result = notifier.send_document(path, "caption")
+
+    assert result["message_id"] == 77
+    assert session.posts[0][0].endswith("/sendDocument")
+
+
+def test_edit_message_document_uploads_new_file(tmp_path):
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession(result={"message_id": 5})
+    notifier.session = session  # type: ignore[assignment]
+    path = tmp_path / "digest.html"
+    path.write_text("html", encoding="utf-8")
+
+    result = notifier.edit_message_document(5, path, "caption")
+
+    assert result["message_id"] == 5
+    url, kwargs = session.posts[0]
+    assert url.endswith("/editMessageMedia")
+    assert kwargs["data"]["message_id"] == 5
+    assert "attach://file" in kwargs["data"]["media"]
+    assert kwargs["files"]["file"][0] == "digest.html"
+
+
+def test_edit_message_caption_posts_caption():
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession(result=True)
+    notifier.session = session  # type: ignore[assignment]
+
+    notifier.edit_message_caption(9, "проверено")
+
+    url, kwargs = session.posts[0]
+    assert url.endswith("/editMessageCaption")
+    assert kwargs["json"]["message_id"] == 9
+    assert kwargs["json"]["caption"] == "проверено"
+    assert kwargs["json"]["parse_mode"] == "HTML"
+
+
+def test_delete_message_posts_message_id():
+    notifier = TelegramNotifier("123456:TEST", "42")
+    session = FakeSession(result=True)
+    notifier.session = session  # type: ignore[assignment]
+
+    assert notifier.delete_message(9) is True
+    url, kwargs = session.posts[0]
+    assert url.endswith("/deleteMessage")
+    assert kwargs["json"] == {"chat_id": "42", "message_id": 9}
+
+
 def test_edit_message_reply_markup_posts(monkeypatch):
     monkeypatch.setattr("tender_bot.telegram.time.sleep", lambda _: None)
     notifier = TelegramNotifier("123456:TEST", "42")

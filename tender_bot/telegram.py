@@ -100,14 +100,18 @@ class TelegramNotifier:
 
     def send_document(
         self, path: Path, caption: str = "", message_thread_id: int | None = None
-    ) -> None:
+    ) -> dict | None:
         """Send a file (e.g. the HTML digest) with a short caption."""
         # Read once into memory: a retry must resend the same bytes instead of
         # an already exhausted file handle.
         content = path.read_bytes()
+        if len(caption) > 1024:
+            # Cut on a line boundary: a raw slice can split an HTML tag and
+            # Telegram then rejects the whole caption.
+            caption = caption[:1024].rsplit("\n", 1)[0]
         data: dict = {
             "chat_id": self.chat_id,
-            "caption": caption[:1024],
+            "caption": caption,
             "parse_mode": "HTML",
         }
         if message_thread_id:
@@ -130,6 +134,65 @@ class TelegramNotifier:
             raise TelegramError(
                 str(data.get("description", "неизвестная ошибка"))
             )
+        result = data.get("result")
+        return result if isinstance(result, dict) else None
+
+    def edit_message_document(
+        self, message_id: int, path: Path, caption: str = ""
+    ) -> dict | None:
+        """Replace the document of a bot message in place (live digest).
+
+        Telegram cannot edit a file's bytes; ``editMessageMedia`` uploads the
+        new file into the same message, so the message stays where it was.
+        """
+        content = path.read_bytes()
+        if len(caption) > 1024:
+            caption = caption[:1024].rsplit("\n", 1)[0]
+        media = {
+            "type": "document",
+            "media": "attach://file",
+            "caption": caption,
+            "parse_mode": "HTML",
+        }
+        data = {
+            "chat_id": self.chat_id,
+            "message_id": int(message_id),
+            "media": json.dumps(media, ensure_ascii=False),
+        }
+        _, payload = self._post_file(
+            "/editMessageMedia",
+            files={"file": (path.name, content, "text/html")},
+            data=data,
+        )
+        if not payload.get("ok"):
+            raise TelegramError(
+                str(payload.get("description", "не удалось обновить сообщение"))
+            )
+        result = payload.get("result")
+        return result if isinstance(result, dict) else None
+
+    def edit_message_caption(self, message_id: int, caption: str) -> dict | None:
+        """Refresh the caption of a document message (live-digest heartbeat)."""
+        if len(caption) > 1024:
+            caption = caption[:1024].rsplit("\n", 1)[0]
+        result = self._call(
+            "/editMessageCaption",
+            {
+                "chat_id": self.chat_id,
+                "message_id": int(message_id),
+                "caption": caption,
+                "parse_mode": "HTML",
+            },
+        )
+        return result if isinstance(result, dict) else None
+
+    def delete_message(self, message_id: int) -> bool:
+        """Delete a bot message (fallback when it can no longer be edited)."""
+        self._call(
+            "/deleteMessage",
+            {"chat_id": self.chat_id, "message_id": int(message_id)},
+        )
+        return True
 
     def _call(self, path: str, payload: dict) -> dict:
         """POST a Bot API method; return ``result`` or raise TelegramError."""

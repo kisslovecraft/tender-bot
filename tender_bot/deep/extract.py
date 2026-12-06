@@ -31,11 +31,24 @@ TEXT_EXTENSIONS = {
 }
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
 OFFICE_EXTENSIONS = {".docx", ".docm", ".xlsx", ".xlsm", ".pptx"}
+# 1C 7.7 and Firebird/InterBase database files. They have no text layer, but
+# printable strings (table names, smeta rows) are still worth indexing.
+BINARY_EXTENSIONS = {
+    ".fdb",
+    ".ibd",
+    ".baz",
+    ".arx",
+    ".db",
+    ".dat",
+    ".mdb",
+    ".accdb",
+}
 SUPPORTED_EXTENSIONS = (
     {".doc", ".pdf", ".zip", ".xls"}
     | TEXT_EXTENSIONS
     | IMAGE_EXTENSIONS
     | OFFICE_EXTENSIONS
+    | BINARY_EXTENSIONS
 )
 
 VisionCallback = Callable[[Path], str]
@@ -44,11 +57,22 @@ VisionCallback = Callable[[Path], str]
 # application form cannot consume the shared character budget before the
 # estimate or the defect act is read.
 _PRIORITY_PATTERNS = (
-    (re.compile(r"смет|smet|расч[её]т|raschet|калькул", re.IGNORECASE), 0),
+    (
+        re.compile(
+            r"смет|smet|расч[её]т|raschet|калькул|ведомост|vedomost|"
+            r"спецификац|specifikac|объ[её]м",
+            re.IGNORECASE,
+        ),
+        0,
+    ),
     (re.compile(r"дефект|defekt", re.IGNORECASE), 1),
-    (re.compile(r"техническ|задани|(^|[^a-zа-я])(тз|tz)([^a-zа-я]|$)", re.IGNORECASE), 2),
-    (re.compile(r"договор|contract", re.IGNORECASE), 3),
-    (re.compile(r"заявк|зои|zoi|извещ", re.IGNORECASE), 4),
+    (re.compile(
+        r"техническ|задани|(^|[^a-zа-я])(тз|tz)([^a-zа-я]|$)|"
+        r"dokumentac|dokument|prilozh",
+        re.IGNORECASE,
+    ), 2),
+    (re.compile(r"договор|contract|dogovor", re.IGNORECASE), 3),
+    (re.compile(r"заявк|зои|zoi|извещ|zayavk", re.IGNORECASE), 4),
 )
 
 
@@ -63,6 +87,74 @@ def document_priority(document: dict) -> int:
     return 5
 
 
+def readable_text(text: str) -> bool:
+    """Reject garbage OCR (upside-down drawings, broken scans).
+
+    Russian tender documents are Cyrillic; junk OCR is mostly Latin noise.
+    A low Cyrillic share means "not recognised" rather than "empty".
+    """
+    if len(text) < 150:
+        return True
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    cyrillic = sum(1 for ch in letters if "\u0400" <= ch <= "\u04ff")
+    return cyrillic / len(letters) >= 0.25
+
+
+_COMMON_RU = {
+    "и", "в", "на", "по", "для", "не", "с", "что", "это", "как", "или",
+    "из", "от", "до", "за", "при", "об", "к", "у", "же", "ли", "бы", "то",
+    "все", "его", "ее", "их", "мы", "вы", "он", "она", "они", "работ",
+    "работы", "работа", "проект", "проекта", "объект", "объекта",
+    "заказчик", "заказчика", "смета", "сметы", "цена", "цены", "срок",
+    "сроки", "договор", "договора", "акт", "акта", "лист", "листа", "рис",
+    "рисунок", "шт", "руб", "byn", "беларусь", "витебск", "ремонт",
+    "строитель", "монтаж", "материал", "оборудование", "услуг", "услуги",
+    "поставка", "выполнение", "требования", "документ", "документация",
+    "таблица", "ведомость", "позиция", "итого", "всего", "ндс", "оплата",
+    "приемка", "гарантия",
+}
+
+
+def looks_like_real_text(text: str) -> bool:
+    """Stronger OCR gate than a bare Cyrillic share.
+
+    A rotated scan can be mostly Cyrillic yet remain word salad. Real tender
+    prose contains common Russian words; broken tables do not.
+    """
+    if len(text) < 10:
+        return False
+    if not readable_text(text):
+        return False
+    letters = [ch for ch in text if ch.isalpha()]
+    cyrillic = sum(1 for ch in letters if "\u0400" <= ch <= "\u04ff")
+    share = cyrillic / len(letters) if letters else 0.0
+    if len(text) < 200:
+        # Short snippets (a stamp, a total, a one-line note) are valid even
+        # with a few Latin terms; require a clear Cyrillic majority.
+        return share >= 0.55
+    if share < 0.75:
+        # Rotated scans are often transliterated into Latin lookalikes; that
+        # is not searchable Russian text, even if a few Cyrillic letters remain.
+        return False
+    words = re.findall(r"[а-яёa-z]{2,}", text.lower())
+    if not words:
+        return False
+    mixed = sum(
+        1
+        for word in words
+        if re.search(r"[а-яё]", word) and re.search(r"[a-z]", word)
+    )
+    if mixed / len(words) > 0.10:
+        return False
+    if len(words) >= 50:
+        common = sum(1 for word in words if word in _COMMON_RU)
+        if common / len(words) < 0.02:
+            return False
+    return True
+
+
 @dataclass
 class ExtractedDocument:
     name: str
@@ -74,9 +166,201 @@ class ExtractedDocument:
     error: str = ""
     note: str = ""
     truncated: bool = False
+    purpose: str = ""
+    status: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+# When the shared character budget is exhausted, every remaining document is
+# still read for this many characters. A short head is enough to identify the
+# document and index it; silently skipping it is what produced "не прочитано".
+MIN_HEAD_CHARS = 2000
+
+_PURPOSE_PATTERNS = (
+    (
+        re.compile(
+            r"смет|smet|расч[её]т|raschet|калькул|ведомост|vedomost|"
+            r"спецификац|specifikac|объ[её]м",
+            re.IGNORECASE,
+        ),
+        "смета / расчёт стоимости",
+    ),
+    (re.compile(r"дефект|defekt", re.IGNORECASE), "дефектный акт"),
+    (
+        re.compile(
+            r"техническ|задани|zadanie|(^|[^a-zа-я])(тз|tz)([^a-zа-я]|$)|"
+            r"dokumentac|dokument|prilozh",
+            re.IGNORECASE,
+        ),
+        "техническое задание / документация",
+    ),
+    (re.compile(r"договор|contract|dogovor", re.IGNORECASE), "договор / контракт"),
+    (
+        re.compile(r"проект|psd|псд|чертеж|чертёж|схем", re.IGNORECASE),
+        "проектная документация / чертёж",
+    ),
+    (
+        re.compile(r"заявк|зои|zoi|извещ|zayavk|форма", re.IGNORECASE),
+        "форма заявки / документы участника",
+    ),
+    (re.compile(r"протокол|protocol", re.IGNORECASE), "протокол"),
+    (
+        re.compile(r"\.zip.*(?:fdb|ibd|baz|arx)", re.IGNORECASE),
+        "архив баз 1С",
+    ),
+    (re.compile(r"\.fdb\b", re.IGNORECASE), "база Firebird (1С)"),
+    (re.compile(r"\.ibd\b", re.IGNORECASE), "база InterBase (1С)"),
+    (re.compile(r"\.baz\b", re.IGNORECASE), "база 1С 7.7"),
+    (re.compile(r"\.arx\b", re.IGNORECASE), "внешний отчёт/база 1С 7.7"),
+    (
+        re.compile(r"эксперт|заключен", re.IGNORECASE),
+        "экспертиза / заключение",
+    ),
+    (re.compile(r"архив|zip", re.IGNORECASE), "архив документов"),
+    (
+        re.compile(r"фото|изображен|scan|скан|jpg|jpeg|png", re.IGNORECASE),
+        "скан / изображение",
+    ),
+)
+
+
+def document_purpose(name: str, text: str = "", note: str = "") -> str:
+    """One-line answer to «что это за документ»."""
+    haystack = f"{name} {note}"
+    for pattern, label in _PURPOSE_PATTERNS:
+        if pattern.search(haystack):
+            return label
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if len(line) >= 8:
+            return f"документ: {line[:100]}"
+    return "документ"
+
+
+def document_status(document: ExtractedDocument) -> str:
+    """Machine-readable status for the document index."""
+    if document.error:
+        return "error"
+    note = (document.note or "").lower()
+    if document.chars <= 0:
+        if "формат не поддерживается" in note or "не текстовый" in note:
+            return "unsupported"
+        if "больше лимита" in note:
+            return "too_large"
+        if "удалён" in note or "удален" in note:
+            return "not_cached"
+        if "не распознан" in note or "нечитаем" in note or "качество ocr" in note:
+            return "ocr_failed"
+        if "лимит" in note:
+            return "skipped"
+        return "empty"
+    if "извлечены строки" in note:
+        return "binary"
+    if document.truncated or "обрезан" in note or "частично" in note:
+        return "partial"
+    if "ocr" in note or "распознан" in note:
+        return "ocr"
+    return "read"
+
+
+def describe_document(
+    document: ExtractedDocument, original_name: str = ""
+) -> ExtractedDocument:
+    """Fill purpose/status so every attachment is indexed, even unreadable."""
+    name = original_name or document.name
+    document.purpose = document.purpose or document_purpose(
+        name, document.text, document.note
+    )
+    document.status = document.status or document_status(document)
+    return document
+
+
+def build_document_index(
+    documents: list[dict] | None, extraction: list[dict] | None
+) -> list[dict]:
+    """Merge stored attachments and extraction rows into one readable index.
+
+    Old analyses have no ``purpose``/``status`` fields and some documents were
+    skipped by the old 24k limit. They still get a reason and a purpose here,
+    so the digest can explain every file instead of just saying "not read".
+    """
+    documents = [item for item in (documents or []) if isinstance(item, dict)]
+    extraction = [item for item in (extraction or []) if isinstance(item, dict)]
+    by_name = {str(item.get("name") or ""): item for item in extraction}
+    index: list[dict] = []
+    seen: set[str] = set()
+    for document in documents:
+        name = str(document.get("name") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        extracted = by_name.get(name, {})
+        note = str(extracted.get("note") or document.get("note") or "")
+        error = str(document.get("error") or extracted.get("error") or "")
+        chars = int(extracted.get("chars") or 0)
+        probe = ExtractedDocument(
+            name=name,
+            path=str(document.get("path") or extracted.get("path") or ""),
+            kind=str(extracted.get("kind") or ""),
+            chars=chars,
+            note=note,
+            error=error,
+            truncated=bool(extracted.get("truncated")),
+        )
+        index.append(
+            {
+                "name": name,
+                "kind": probe.kind
+                or (name.rsplit(".", 1)[-1].lower() if "." in name else ""),
+                "chars": chars,
+                "purpose": str(
+                    extracted.get("purpose") or document_purpose(name, "", note)
+                ),
+                "status": str(
+                    extracted.get("status") or document_status(probe)
+                ),
+                "note": note,
+                "error": error,
+                "url": str(document.get("url") or extracted.get("url") or ""),
+            }
+        )
+    for extracted in extraction:
+        name = str(extracted.get("name") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        note = str(extracted.get("note") or "")
+        error = str(extracted.get("error") or "")
+        chars = int(extracted.get("chars") or 0)
+        probe = ExtractedDocument(
+            name=name,
+            path=str(extracted.get("path") or ""),
+            kind=str(extracted.get("kind") or ""),
+            chars=chars,
+            note=note,
+            error=error,
+            truncated=bool(extracted.get("truncated")),
+        )
+        index.append(
+            {
+                "name": name,
+                "kind": probe.kind,
+                "chars": chars,
+                "purpose": str(
+                    extracted.get("purpose") or document_purpose(name, "", note)
+                ),
+                "status": str(
+                    extracted.get("status") or document_status(probe)
+                ),
+                "note": note,
+                "error": error,
+                "url": str(extracted.get("url") or ""),
+            }
+        )
+    return index
+
 
 
 def _clean_text(text: str) -> str:
@@ -115,7 +399,64 @@ def _decode_bytes(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _docx_text(path: Path) -> tuple[str, str]:
+def _docx_media_text(
+    path: Path,
+    *,
+    vision: VisionCallback | None,
+    ocr: OCRSettings | None,
+    max_images: int = 20,
+) -> tuple[str, str]:
+    """OCR images embedded in a DOCX (a scanned document without a text layer)."""
+    with zipfile.ZipFile(path) as archive:
+        media = [
+            name
+            for name in archive.namelist()
+            if name.startswith("word/media/")
+            and Path(name).suffix.lower() in IMAGE_EXTENSIONS
+        ]
+        if not media:
+            return "", ""
+        folder = path.parent / f"{path.stem}_media"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        parts: list[str] = []
+        notes: list[str] = []
+        try:
+            for index, name in enumerate(media[:max_images], start=1):
+                target = folder / (
+                    f"{index:02d}_"
+                    + safe_filename(Path(name).name, f"image_{index}")
+                )
+                try:
+                    with archive.open(name) as source, target.open("wb") as dest:
+                        shutil.copyfileobj(source, dest)
+                except (OSError, zipfile.BadZipFile) as exc:
+                    notes.append(f"{Path(name).name}: ошибка распаковки: {exc}")
+                    continue
+                text, note = _image_text(target, vision, ocr)
+                if text:
+                    if not looks_like_real_text(text):
+                        notes.append(
+                            f"{Path(name).name}: текст не распознан "
+                            "(мало текста или низкое качество OCR)"
+                        )
+                    else:
+                        parts.append(f"### {Path(name).name}\n{text}")
+                if note:
+                    notes.append(f"{Path(name).name}: {note}")
+            if len(media) > max_images:
+                notes.append(f"изображений больше {max_images}, остальные не читались")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    return "\n".join(parts), "; ".join(notes)
+
+
+def _docx_text(
+    path: Path,
+    *,
+    vision: VisionCallback | None = None,
+    ocr: OCRSettings | None = None,
+) -> tuple[str, str]:
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if "word/document.xml" not in names:
@@ -150,7 +491,16 @@ def _docx_text(path: Path) -> tuple[str, str]:
 
             walk(root)
         text = "".join(parts)
-    return _clean_text(text), "OOXML"
+    text = _clean_text(text)
+    note = "OOXML"
+    if len(text) < MIN_PDF_TEXT_CHARS:
+        media_text, media_note = _docx_media_text(path, vision=vision, ocr=ocr)
+        if media_text:
+            text = _clean_text(text + "\n" + media_text)
+            note = "OOXML + OCR изображений"
+        elif media_note:
+            note = f"OOXML; изображения: {media_note}"
+    return text, note
 
 
 def _xlsx_text(path: Path) -> tuple[str, str]:
@@ -233,6 +583,29 @@ def _word_com_text(path: Path) -> tuple[str, str]:
             pythoncom.CoUninitialize()
         except Exception:  # noqa: BLE001 - best effort COM cleanup
             pass
+
+
+def _xls_text(path: Path) -> tuple[str, str]:
+    """Old BIFF .xls via xlrd: rows joined with « | » like the XLSX reader."""
+    import xlrd
+
+    book = xlrd.open_workbook(str(path), on_demand=True)
+    parts: list[str] = []
+    try:
+        for sheet in book.sheets():
+            parts.append(f"\n--- {sheet.name} ---\n")
+            for index in range(sheet.nrows):
+                values: list[str] = []
+                for value in sheet.row_values(index):
+                    text = str(value).strip()
+                    if text.endswith(".0") and text[:-2].isdigit():
+                        text = text[:-2]
+                    values.append(text)
+                if any(values):
+                    parts.append(" | ".join(values))
+    finally:
+        book.release_resources()
+    return "\n".join(parts), "XLS (xlrd)"
 
 
 def _binary_text(path: Path) -> str:
@@ -366,6 +739,11 @@ def _image_text(
         try:
             text = _clean_text(ocr_image(path, settings=settings))
             if text.strip():
+                if not looks_like_real_text(text):
+                    note_parts.append(
+                        "OCR: текст не распознан (похоже на битый скан)"
+                    )
+                    return "", "; ".join(note_parts)
                 note_parts.append("OCR")
                 return text, "; ".join(note_parts)
             note_parts.append("OCR: текст не найден")
@@ -398,6 +776,7 @@ def _zip_text(
     parts: list[str] = []
     notes: list[str] = []
     total = 0
+    binary_found = False
     with zipfile.ZipFile(path) as archive:
         entries = [item for item in archive.infolist() if not item.is_dir()]
         for index, entry in enumerate(entries[:40], start=1):
@@ -409,7 +788,8 @@ def _zip_text(
             filename = safe_filename(Path(name).name, f"file_{index}")
             if not Path(filename).suffix:
                 continue
-            if Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            suffix = Path(filename).suffix.lower()
+            if suffix not in SUPPORTED_EXTENSIONS:
                 notes.append(f"{filename}: формат не поддерживается")
                 continue
             total += entry.file_size
@@ -432,14 +812,31 @@ def _zip_text(
             )
             if extracted.text:
                 parts.append(f"\n### {filename}\n{extracted.text}")
+                if "извлечены строки" in extracted.note:
+                    binary_found = True
+            if suffix in BINARY_EXTENSIONS:
+                labels = {
+                    ".fdb": "база Firebird (1С)",
+                    ".ibd": "база InterBase (1С)",
+                    ".baz": "база 1С 7.7",
+                    ".arx": "внешний отчёт/база 1С 7.7",
+                    ".mdb": "база Access",
+                    ".accdb": "база Access",
+                }
+                notes.append(
+                    f"{filename}: {labels.get(suffix, 'бинарный формат')}"
+                )
             if extracted.error:
                 notes.append(f"{filename}: {extracted.error}")
     text, truncated = _truncate("\n".join(parts), max_chars)
     note = f"архив: {len(entries)} файлов"
     if notes:
-        note += "; " + "; ".join(notes[:6])
+        note += "; " + "; ".join(notes[:8])
     if truncated:
         note += "; текст обрезан"
+    if text and not binary_found and not looks_like_real_text(text):
+        note += "; текст не распознан (низкое качество OCR)"
+        text = ""
     return text, note
 
 
@@ -464,9 +861,24 @@ def extract_document(
     settings = ocr if ocr is not None else OCRSettings()
     try:
         if suffix in {".docx", ".docm"}:
-            text, note = _docx_text(path)
+            text, note = _docx_text(path, vision=vision, ocr=settings)
         elif suffix == ".xlsx" or suffix == ".xlsm":
-            text, note = _xlsx_text(path)
+            try:
+                text, note = _xlsx_text(path)
+            except Exception as exc:  # noqa: BLE001 - old XLS renamed to .xlsx
+                log.warning(
+                    "XLSX %s не читается как OOXML (%s), пробую старый XLS",
+                    path.name,
+                    exc,
+                )
+                try:
+                    text, note = _xls_text(path)
+                except Exception:  # noqa: BLE001 - last resort
+                    text = _binary_text(path)
+                    note = (
+                        "файл не OOXML и не BIFF; извлечён бинарный текст, "
+                        "проверьте вручную"
+                    )
         elif suffix == ".doc":
             try:
                 text, note = _word_com_text(path)
@@ -490,8 +902,12 @@ def extract_document(
                 truncated=truncated,
             )
         elif suffix == ".xls":
-            text = _binary_text(path)
-            note = "старый XLS: бинарное извлечение, проверьте вручную"
+            try:
+                text, note = _xls_text(path)
+            except Exception as exc:  # noqa: BLE001 - fall back to binary text
+                log.warning("XLS %s не читается через xlrd (%s)", path.name, exc)
+                text = _binary_text(path)
+                note = "старый XLS: бинарное извлечение, проверьте вручную"
         elif suffix == ".zip" and _depth < 2:
             text, note = _zip_text(
                 path,
@@ -511,6 +927,24 @@ def extract_document(
             note = "текст"
         elif suffix in IMAGE_EXTENSIONS:
             text, note = _image_text(path, vision, settings)
+        elif suffix in BINARY_EXTENSIONS:
+            labels = {
+                ".fdb": "база Firebird (1С)",
+                ".ibd": "база InterBase (1С)",
+                ".baz": "база 1С 7.7",
+                ".arx": "внешний отчёт/база 1С 7.7",
+                ".db": "бинарная база",
+                ".dat": "бинарные данные",
+                ".mdb": "база Access",
+                ".accdb": "база Access",
+            }
+            label = labels.get(suffix, "бинарный формат")
+            text = _binary_text(path)
+            note = (
+                f"{label}: извлечены строки"
+                if text
+                else f"{label}: текстовых строк не найдено"
+            )
         elif suffix == ".zip":
             text, note = "", "вложенный архив: глубина распаковки превышена"
         else:
@@ -551,37 +985,50 @@ def extract_all(
     total = 0
     ordered = sorted(documents, key=document_priority)
     for document in ordered:
+        original_name = str(document.get("name") or "")
         path_value = str(document.get("path") or "")
         if not path_value:
             results.append(
-                ExtractedDocument(
-                    name=str(document.get("name") or "document"),
-                    path="",
-                    error=str(document.get("error") or "файл не скачан"),
+                describe_document(
+                    ExtractedDocument(
+                        name=original_name or "document",
+                        path="",
+                        error=str(document.get("error") or "файл не скачан"),
+                    ),
+                    original_name,
                 )
             )
             continue
         remaining = max(0, max_total_chars - total)
-        if remaining <= 200:
-            results.append(
-                ExtractedDocument(
-                    name=str(document.get("name") or Path(path_value).name),
-                    path=path_value,
-                    note="пропущен: исчерпан общий лимит текста",
-                )
-            )
-            continue
+        if remaining > MIN_HEAD_CHARS:
+            budget = min(max_chars_per_doc, remaining)
+        else:
+            # Never skip a document silently: read at least its head so it can
+            # be indexed and the report can say what it is. The total may grow
+            # by MIN_HEAD_CHARS per remaining document, which is bounded.
+            budget = MIN_HEAD_CHARS
         extracted = extract_document(
             path_value,
             vision=vision,
-            max_chars=min(max_chars_per_doc, remaining),
+            max_chars=budget,
             ocr=ocr,
         )
+        if remaining <= MIN_HEAD_CHARS and extracted.chars > 0:
+            extracted.truncated = True
+            if "общий лимит" not in extracted.note:
+                extracted.note = (
+                    extracted.note + "; прочитан частично: общий лимит текста"
+                ).strip("; ")
+            log.info(
+                "Извлечение: %s прочитан частично (общий лимит), %d символов",
+                (original_name or extracted.name)[:40],
+                extracted.chars,
+            )
         # Keep the tender's original attachment name (without the numeric
         # download prefix) so the report can match extraction to documents.
-        original_name = str(document.get("name") or "")
         if original_name:
             extracted.name = original_name
+        describe_document(extracted, original_name)
         total += extracted.chars
         results.append(extracted)
     return results

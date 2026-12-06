@@ -137,6 +137,37 @@ def funnel_lines(stats: RunStats) -> list[str]:
     return _report_funnel_lines(stats.as_report_dict())
 
 
+def _split_message(text: str, limit: int = 3800) -> list[str]:
+    """Split a Telegram message into safe chunks on line boundaries.
+
+    The Bot API rejects messages longer than 4096 characters. Breaking at
+    newlines keeps the HTML tags (which are per line) balanced; a single
+    over-long line is hard-split as a last resort.
+    """
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.splitlines(keepends=True):
+        if len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            while len(line) > limit:
+                chunks.append(line[:limit])
+                line = line[limit:]
+            current = line
+            continue
+        if len(current) + len(line) > limit:
+            chunks.append(current)
+            current = line
+        else:
+            current += line
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def _score_sort_key(result: TenderResult):
     """Order by evaluation score (highest first); closest deadline breaks ties."""
     parsed = parse_date(result.tender.deadline)
@@ -204,7 +235,7 @@ class TenderBotService:
         try:
             access = self.source.check_access()
             print(
-                f"goszakupki.by: OK, сегодня в Витебской области "
+                f"goszakupki.by: OK, регион {self.config.region_name}: "
                 f"{access.get('total', 0)} тендеров"
             )
             if access.get("detail_ok"):
@@ -554,6 +585,11 @@ class TenderBotService:
                 limit=limit,
             )
         finally:
+            # Same as run_once: stop the LLM process this pass started. The
+            # weekly repass otherwise leaves llama-server running after exit.
+            lifecycle = getattr(self, "llm_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.stop()
             lock.release()
 
     def _repass_no_prefilter(
@@ -691,10 +727,11 @@ class TenderBotService:
         if alert_to_telegram and self.notifier is not None:
             try:
                 thread = self.config.telegram_alert_thread_id or 0
-                if thread > 0:
-                    self.notifier.send_message(full, message_thread_id=thread)
-                else:
-                    self.notifier.send_message(full)
+                for chunk in _split_message(full):
+                    if thread > 0:
+                        self.notifier.send_message(chunk, message_thread_id=thread)
+                    else:
+                        self.notifier.send_message(chunk)
             except TelegramError as exc:
                 log.error("Не удалось отправить отчёт репасса в Telegram: %s", exc)
 
@@ -715,47 +752,10 @@ class TenderBotService:
         except Exception:
             log.exception("Не удалось обработать падение цикла")
 
-    def _run_once(
-        self,
-        force: bool = False,
-        no_telegram: bool = False,
-        limit: int | None = None,
-        open_report_after: bool = False,
-    ) -> RunStats:
-        started = time.monotonic()
-        self.config.validate()
-        self.db.init()
-        self.health.check_heartbeat()
-        try:
-            lifecycle = getattr(self, "llm_lifecycle", None)
-            if lifecycle is not None:
-                lifecycle.ensure_running(self.llm)
-            wait_for_llm(
-                self.llm,
-                timeout=self.config.ai_wait_seconds,
-                interval=self.config.ai_wait_interval,
-            )
-        except LocalAIError as exc:
-            self.health.alert_once(
-                "llm",
-                "❌ <b>Локальная модель недоступна</b>\n"
-                f"<code>{html.escape(str(exc)[:1000])}</code>\n"
-                "Цикл остановлен, анализ ИИ не выполнялся.",
-            )
-            raise
-        self.health.resolve("llm")
-
-        self.analyzer = TenderAnalyzer(self.llm, self.config, self.config.criteria_text)
-
-        today = date.today()
-        date_from = today - timedelta(days=self.config.lookback_days)
-        stats = RunStats(
-            date_from=date_from.strftime("%d.%m.%Y"),
-            date_to=today.strftime("%d.%m.%Y"),
-            model=self.config.ai_model_name,
-        )
-        log.info("Запуск сбора: %s — %s", stats.date_from, stats.date_to)
-
+    def _collect_sources(
+        self, date_from: date, today: date, stats: RunStats
+    ):
+        """Collect from every enabled source and deduplicate the result."""
         tenders = self.source.collect(date_from, today)
         collection = self.source.last_collection
         if getattr(self, "ice", None) is not None:
@@ -808,9 +808,124 @@ class TenderBotService:
                 continue
             seen.add(key)
             deduped.append(tender)
-        tenders = deduped
-        stats.collected = len(tenders)
+        stats.collected = len(deduped)
         log.info("Собрано уникальных тендеров: %d", stats.collected)
+        return deduped, collection
+
+    def collect_only(self) -> RunStats:
+        """Collect and store tenders without any AI analysis (v2 cycle).
+
+        This is the cheap part of the old cycle: collection never needed the
+        GPU. Deep review and pricing happen later, in ``--review``.
+        """
+        started = time.monotonic()
+        self.config.validate()
+        self.db.init()
+        self.health.check_heartbeat()
+
+        today = date.today()
+        date_from = today - timedelta(days=self.config.lookback_days)
+        stats = RunStats(
+            date_from=date_from.strftime("%d.%m.%Y"),
+            date_to=today.strftime("%d.%m.%Y"),
+            model="сбор без ИИ",
+        )
+        log.info("Сбор (без ИИ): %s — %s", stats.date_from, stats.date_to)
+
+        tenders, collection = self._collect_sources(date_from, today, stats)
+        self.health.check_zero_tenders(stats.collected, collection.listing_total)
+        if stats.collected > 0:
+            self.health.check_collection_drop(
+                stats.collected,
+                collection.pages,
+                collection.listing_total,
+                listing_collected=collection.listing_collected,
+                truncated=collection.truncated,
+            )
+
+        new = 0
+        by_source: dict[str, list[str]] = {}
+        for tender in tenders:
+            by_source.setdefault(tender.source, []).append(tender.external_id)
+        known: set[tuple[str, str]] = set()
+        for source, ids in by_source.items():
+            known.update(
+                (source, eid) for eid in self.db.known_external_ids(source, ids)
+            )
+        for tender in tenders:
+            if (tender.source, tender.external_id) not in known:
+                new += 1
+            self.db.upsert_tender(tender)
+        stats.new_count = new
+        stats.known = len(known)
+
+        stats.duration_sec = time.monotonic() - started
+        if collection.page_errors and collection.pages == 0:
+            log.error(
+                "Сбор не выполнен: ни одна страница не получена (ошибок: %d)",
+                collection.page_errors,
+            )
+        else:
+            self.health.record_success(
+                collected=stats.collected,
+                pages=collection.pages,
+                listing_total=collection.listing_total,
+                listing_collected=collection.listing_collected,
+                analyzed=0,
+                failed=0,
+            )
+        self.health.resolve("cycle_exception")
+        self.health.write_status(self.config.data_dir / "status.json")
+        log.info(
+            "Сбор завершён за %.1f мин: всего %d, новых %d",
+            stats.duration_sec / 60,
+            stats.collected,
+            stats.new_count,
+        )
+        return stats
+
+    def _run_once(
+        self,
+        force: bool = False,
+        no_telegram: bool = False,
+        limit: int | None = None,
+        open_report_after: bool = False,
+    ) -> RunStats:
+        started = time.monotonic()
+        self.config.validate()
+        self.db.init()
+        self.health.check_heartbeat()
+        try:
+            lifecycle = getattr(self, "llm_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.ensure_running(self.llm)
+            wait_for_llm(
+                self.llm,
+                timeout=self.config.ai_wait_seconds,
+                interval=self.config.ai_wait_interval,
+            )
+        except LocalAIError as exc:
+            self.health.alert_once(
+                "llm",
+                "❌ <b>Локальная модель недоступна</b>\n"
+                f"<code>{html.escape(str(exc)[:1000])}</code>\n"
+                "Цикл остановлен, анализ ИИ не выполнялся.",
+            )
+            raise
+        self.health.resolve("llm")
+
+        self.analyzer = TenderAnalyzer(self.llm, self.config, self.config.criteria_text)
+
+        today = date.today()
+        date_from = today - timedelta(days=self.config.lookback_days)
+        stats = RunStats(
+            date_from=date_from.strftime("%d.%m.%Y"),
+            date_to=today.strftime("%d.%m.%Y"),
+            model=self.config.ai_model_name,
+        )
+        log.info("Запуск сбора: %s — %s", stats.date_from, stats.date_to)
+
+        tenders, collection = self._collect_sources(date_from, today, stats)
 
         # Known/new per source (icetrade may store non-mirrored tenders under
         # its own source).
@@ -857,14 +972,23 @@ class TenderBotService:
                 results, self.config, stats.as_report_dict()
             )
             self._send_digest(stats, results, no_telegram)
-            self.health.record_success(
-                collected=0,
-                pages=collection.pages,
-                listing_total=collection.listing_total,
-                listing_collected=collection.listing_collected,
-                analyzed=0,
-                failed=0,
-            )
+            if collection.page_errors and collection.pages == 0:
+                # The source was unreachable (e.g. no network right after boot):
+                # this is not a successful cycle and must not refresh the
+                # heartbeat, otherwise a total outage looks healthy.
+                log.error(
+                    "Сбор не выполнен: ни одна страница не получена (ошибок: %d)",
+                    collection.page_errors,
+                )
+            else:
+                self.health.record_success(
+                    collected=0,
+                    pages=collection.pages,
+                    listing_total=collection.listing_total,
+                    listing_collected=collection.listing_collected,
+                    analyzed=0,
+                    failed=0,
+                )
             self.health.resolve("cycle_exception")
             self.health.write_status(self.config.data_dir / "status.json")
             return stats

@@ -93,3 +93,14 @@ def build_config(tmp_path: Path, **overrides) -> Config:
 @pytest.fixture
 def config(tmp_path: Path) -> Config:
     return build_config(tmp_path)
+
+
+@pytest.fixture
+def db(config):
+    """Empty initialised database in a temporary directory."""
+    from tender_bot.db import Database
+
+    database = Database(config.db_path)
+    database.init()
+    yield database
+    database.close()

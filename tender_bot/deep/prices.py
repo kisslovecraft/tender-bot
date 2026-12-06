@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .playbook import looks_like_tender_subject
+
 log = logging.getLogger(__name__)
 
 CATEGORY_LABELS = {
@@ -50,6 +52,17 @@ def _norm(value: str) -> str:
 
 def _tokens(value: str) -> set[str]:
     return {token for token in _norm(value).split() if len(token) >= 4}
+
+
+def _shared_root(candidate: str, normalized: str) -> bool:
+    """Words with the same first six letters («разнорабочий/разнорабочего»)."""
+    for word in candidate.split():
+        if len(word) < 6:
+            continue
+        for other in normalized.split():
+            if len(other) >= 6 and other[:6] == word[:6]:
+                return True
+    return False
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -197,6 +210,9 @@ class PriceCatalog:
                     score = max(score, 10.0 + len(candidate))
                 elif candidate in normalized or normalized in candidate:
                     score = max(score, 6.0 + len(candidate) / 100)
+                elif _shared_root(candidate, normalized):
+                    # «разнорабочего» ↔ «разнорабочий»: тот же корень
+                    score = max(score, 5.0)
                 else:
                     overlap = len(_tokens(candidate) & query_tokens)
                     if overlap:
@@ -259,6 +275,10 @@ class PriceCatalog:
         raw_items = finance.get("line_items") if isinstance(finance, dict) else None
         items: list[dict] = []
         missing: list[str] = list(finance.get("missing_data") or []) if isinstance(finance, dict) else []
+        revenue = _number(revenue_byn)
+        if revenue <= 0 and isinstance(finance, dict):
+            revenue = _number(finance.get("revenue_byn"))
+        dropped: list[str] = []
         for raw in raw_items if isinstance(raw_items, list) else []:
             if not isinstance(raw, dict):
                 continue
@@ -273,18 +293,38 @@ class PriceCatalog:
             catalog_key, catalog_entry = self.match(category, name)
             catalog_price = _number(catalog_entry.get("price")) if catalog_entry else 0.0
             catalog_unit = str(catalog_entry.get("unit") or "") if catalog_entry else ""
-            if catalog_price > 0 and source not in {"документ", "document"}:
+            # Price priority: document > catalog > web (already set by the
+            # estimator) > AI guess.
+            if source in {"документ", "document"}:
+                pass
+            elif catalog_price > 0:
                 price = catalog_price
                 unit = unit or catalog_unit
                 source = "каталог"
-            elif catalog_price > 0 and not price:
-                price = catalog_price
-                unit = unit or catalog_unit
             if quantity <= 0:
                 missing.append(f"не указано количество: {name}")
             if price <= 0:
                 missing.append(f"не указана цена: {name}")
             total = quantity * price if quantity > 0 and price > 0 else 0.0
+            # The procurement subject is sometimes copied from the ТЗ as a
+            # "position" priced at the tender price. Revenue is not a cost:
+            # counting it turns a normal tender into a fake -100%.
+            if (
+                revenue > 0
+                and source in {"документ", "document"}
+                and quantity == 1
+                and total > 0
+                and abs(total - revenue) <= max(1.0, revenue * 0.02)
+                and looks_like_tender_subject(name)
+            ):
+                dropped.append(f"{name} — цена тендера, а не затрата")
+                continue
+            # A single line cannot cost several times the whole tender. Such
+            # rows come from misread tables (a tariff sheet, a merged cell) and
+            # would turn the margin into a meaningless minus billions.
+            if revenue > 0 and total > revenue * 3:
+                dropped.append(f"{name} ({_money(total)})")
+                continue
             items.append(
                 {
                     "category": category,
@@ -300,7 +340,23 @@ class PriceCatalog:
                 }
             )
 
+        if dropped:
+            log.warning(
+                "Финансы: отброшено неправдоподобных строк: %d",
+                len(dropped),
+            )
+            missing.append(
+                "отброшены строки с неправдоподобной суммой: "
+                + "; ".join(dropped[:5])
+            )
+
         direct = sum(item["total"] for item in items)
+        material_cost = sum(
+            item["total"] for item in items if item["category"] == "material"
+        )
+        materials_share = (
+            round(material_cost / direct * 100.0, 1) if direct > 0 else 0.0
+        )
         used_ai_total = False
         if direct <= 0 and isinstance(finance, dict):
             ai_total = _number(finance.get("cost_total_byn"))
@@ -332,6 +388,10 @@ class PriceCatalog:
             verdict = "go"
 
         recommended = cost_total * (1.0 + self.min_profit_percent / 100.0) if cost_total > 0 else 0.0
+        model_estimates = sum(
+            1 for item in items if item["price_source"] == "оценка модели"
+        )
+        unpriced = sum(1 for item in items if item["unit_price"] <= 0)
         assumptions = []
         if isinstance(finance, dict):
             assumptions.extend(str(item) for item in (finance.get("assumptions") or []) if item)
@@ -344,6 +404,8 @@ class PriceCatalog:
         return {
             "items": items,
             "direct_cost_byn": _money(direct),
+            "material_cost_byn": _money(material_cost),
+            "materials_share_percent": materials_share,
             "overheads_byn": _money(overheads),
             "risk_reserve_byn": _money(risk),
             "cost_total_byn": _money(cost_total),
@@ -355,6 +417,8 @@ class PriceCatalog:
             "break_even_byn": _money(cost_total),
             "recommended_price_byn": _money(recommended),
             "verdict": verdict,
+            "model_estimates": model_estimates,
+            "unpriced_items": unpriced,
             "missing_data": list(dict.fromkeys(missing)),
             "assumptions": assumptions,
             "catalog_path": str(self.path) if self.path else "встроенный каталог",

@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .extract import build_document_index
 from .storage import safe_filename
 
 log = logging.getLogger(__name__)
@@ -87,26 +88,65 @@ def _render_items(finance: dict) -> str:
     if not items:
         return '<p class="muted">Построчный расчёт затрат не получен.</p>'
     rows = []
+    has_model_estimate = False
     for item in items:
         if not isinstance(item, dict):
             continue
         quantity = item.get("quantity", 0)
         unit = item.get("unit", "")
+        source = str(item.get("price_source") or "")
+        if "оценка модели" in source.lower():
+            has_model_estimate = True
+        note = str(item.get("note") or "").strip()
+        name_html = _escape(item.get("name"))
+        if note:
+            name_html += f'<br><small class="muted">{_escape(note[:180])}</small>'
+        price_html = _escape(_money(item.get("unit_price")))
+        low = item.get("price_low")
+        high = item.get("price_high")
+        if low is not None and high is not None:
+            try:
+                if float(low) != float(high):
+                    price_html += (
+                        f'<br><small class="muted">'
+                        f"{_escape(_money(low))}–{_escape(_money(high))}</small>"
+                    )
+            except (TypeError, ValueError):
+                pass
+        source_html = _escape(source)
+        basis = item.get("price_basis") or []
+        if isinstance(basis, list):
+            for url in basis[:2]:
+                text = str(url or "").strip()
+                if not text:
+                    continue
+                label = text.split("//", 1)[-1].split("/", 1)[0] or text
+                source_html += (
+                    f'<br><small><a href="{_escape(text)}">'
+                    f"{_escape(label)}</a></small>"
+                )
         rows.append(
             "<tr>"
             f"<td>{_escape(item.get('category_label') or item.get('category'))}</td>"
-            f"<td>{_escape(item.get('name'))}</td>"
+            f"<td>{name_html}</td>"
             f"<td class=\"num\">{_escape(quantity)} {_escape(unit)}</td>"
-            f"<td class=\"num\">{_escape(_money(item.get('unit_price')))}</td>"
+            f"<td class=\"num\">{price_html}</td>"
             f"<td class=\"num\">{_escape(_money(item.get('total')))}</td>"
-            f"<td>{_escape(item.get('price_source'))}</td>"
+            f"<td>{source_html}</td>"
             "</tr>"
         )
+    note_html = (
+        '<p class="muted">Цены с источником «оценка модели» — предварительные: '
+        "без коммерческого предложения поставщика их нужно проверять.</p>"
+        if has_model_estimate
+        else ""
+    )
     return (
         '<div class="table-wrap"><table>'
         "<thead><tr><th>Категория</th><th>Позиция</th><th>Кол-во</th>"
         "<th>Цена</th><th>Сумма</th><th>Источник</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
+        + note_html
     )
 
 
@@ -163,33 +203,57 @@ def _render_list(values: Any, css: str = "") -> str:
     ) + "</ul>"
 
 
+_DOC_STATUS_LABELS = {
+    "read": "прочитан",
+    "partial": "прочитан частично",
+    "ocr": "распознан OCR",
+    "binary": "извлечён бинарный текст",
+    "ocr_failed": "OCR не распознал",
+    "empty": "текста нет",
+    "unsupported": "формат не поддерживается",
+    "too_large": "файл больше лимита",
+    "not_cached": "файл удалён из кэша",
+    "skipped": "пропущен старым лимитом",
+    "error": "ошибка чтения",
+}
+
+
 def _render_documents(documents: list[dict], extraction: list[dict]) -> str:
-    if not documents and not extraction:
+    index = build_document_index(documents, extraction)
+    if not index:
         return '<p class="muted">Документы не приложены.</p>'
     rows = []
-    extraction_by_name = {
-        str(item.get("name") or ""): item for item in extraction if isinstance(item, dict)
-    }
-    for document in documents:
-        if not isinstance(document, dict):
-            continue
-        name = str(document.get("name") or "")
-        extracted = extraction_by_name.get(name, {})
-        chars = extracted.get("chars") or 0
-        error = str(document.get("error") or extracted.get("error") or "")
-        note = str(extracted.get("note") or document.get("note") or "")
-        status = "ошибка: " + error if error else (note or "ок")
+    for entry in index:
+        status = str(entry.get("status") or "read")
+        status_text = _DOC_STATUS_LABELS.get(status, status)
+        error = str(entry.get("error") or "")
+        note = str(entry.get("note") or "")
+        if error:
+            status_text += f": {error}"
+        elif note:
+            status_text += f" · {note[:180]}"
+        name = str(entry.get("name") or "")
+        url = str(entry.get("url") or "")
+        if not url.lower().startswith(("http://", "https://")):
+            url = ""
+        name_html = (
+            f'<a href="{_escape(url)}">{_escape(name)}</a>'
+            if url
+            else _escape(name)
+        )
         rows.append(
             "<tr>"
-            f"<td>{_escape(name)}</td>"
-            f"<td>{_escape(extracted.get('kind') or '')}</td>"
-            f"<td class=\"num\">{_escape(chars)}</td>"
-            f"<td>{_escape(status)}</td>"
+            f"<td>{name_html}</td>"
+            f"<td>{_escape(str(entry.get('purpose') or ''))}</td>"
+            f"<td>{_escape(str(entry.get('kind') or ''))}</td>"
+            f"<td class=\"num\">{_escape(entry.get('chars') or 0)}</td>"
+            f"<td>{_escape(status_text)}</td>"
             "</tr>"
         )
     return (
         '<div class="table-wrap"><table>'
-        "<thead><tr><th>Файл</th><th>Тип</th><th>Символов</th><th>Статус</th></tr></thead>"
+        "<thead><tr><th>Файл</th><th>Назначение</th><th>Тип</th>"
+        "<th>Символов</th><th>Статус</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
 

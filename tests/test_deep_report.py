@@ -86,6 +86,55 @@ def test_report_escapes_untrusted_text() -> None:
     assert "799.68 BYN" in html or "799,68 BYN" in html
 
 
+def test_model_price_shows_range_and_warning() -> None:
+    data = _data()
+    item = data["finance"]["items"][0]
+    item["price_source"] = "оценка модели"
+    item["note"] = "Цена без КП поставщика"
+    item["price_low"] = 14.0
+    item["price_high"] = 18.0
+
+    html = build_deep_report(data)
+
+    assert "Цена без КП поставщика" in html
+    assert "14.00 BYN" in html
+    assert "18.00 BYN" in html
+    assert "оценка модели" in html
+    assert "предварительные" in html
+
+
+def test_documents_table_has_purpose_and_status() -> None:
+    data = _data()
+    data["documents"] = [
+        {"name": "smeta.pdf", "path": "smeta.pdf"},
+        {"name": "scan.pdf", "path": "scan.pdf"},
+    ]
+    data["extraction"] = [
+        {
+            "name": "smeta.pdf",
+            "kind": "pdf",
+            "chars": 1200,
+            "purpose": "смета / расчёт стоимости",
+            "status": "read",
+            "note": "",
+        },
+        {
+            "name": "scan.pdf",
+            "kind": "pdf",
+            "chars": 0,
+            "purpose": "скан / изображение",
+            "status": "ocr_failed",
+            "note": "текст не распознан",
+        },
+    ]
+
+    html = build_deep_report(data)
+
+    assert "Назначение" in html
+    assert "смета / расчёт стоимости" in html
+    assert "OCR не распознал" in html
+
+
 def test_write_report_creates_latest_copy(tmp_path) -> None:
     paths = write_deep_report(tmp_path, "auc1", _data())
     assert paths.html.exists()

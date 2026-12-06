@@ -14,6 +14,7 @@ from tender_bot.topics import (
     normalize_topic,
     region_allowed,
     tender_region,
+    topic_for_text,
     topic_label,
 )
 
@@ -107,6 +108,46 @@ def test_construction_does_not_leak_equipment_keyword():
         assign_topic(make_result("ремонт помещений", "Текущий ремонт кабинетов"))
         == TOPIC_CONSTRUCTION
     )
+
+
+def test_repair_with_insulation_stays_construction():
+    # «утеплитель» содержит «плит», «пищеблок» — «щеб», «оконный блок» —
+    # «блок»; ремонт из-за этого не должен попадать в аренду техники.
+    for title in (
+        "Текущий ремонт по замене части утеплителя на кровле "
+        'в ГУО "Средняя школа №18 г. Витебска"',
+        "Текущий ремонт 1 этажа пищеблока ГУО «Гимназия №2 г. Витебска»",
+        "Текущий ремонт по замене оконных блоков учебных классов",
+        "Грунтовка глубокого проникновения",
+    ):
+        assert assign_topic(make_result("прочее", title)) == TOPIC_CONSTRUCTION, title
+
+
+def test_electronics_category_does_not_mean_equipment():
+    # «Электротехника» содержит «техника», но это не аренда техники.
+    assert (
+        assign_topic(
+            make_result(
+                "Электротехника > Осветительное оборудование",
+                "Светильники для выполнения работ по текущему ремонту",
+            )
+        )
+        == TOPIC_CONSTRUCTION
+    )
+    assert (
+        assign_topic(make_result("Аренда техники", "Башенный кран"))
+        == TOPIC_EQUIPMENT
+    )
+
+
+def test_equipment_rental_still_wins_over_work_words():
+    # «работы по» в названии аренды не должны уводить её в стройку.
+    for title in (
+        "Аренда автомобильных кранов с экипажем",
+        "Аренда строительной техники с экипажем для выполнения работ",
+        "Услуги по перевозке дорожно-строительных материалов самосвалами",
+    ):
+        assert assign_topic(make_result("прочее", title)) == TOPIC_EQUIPMENT, title
 
 
 def test_ai_topic_wins_over_keywords():
@@ -238,3 +279,23 @@ def test_tender_region_uses_delivery_place_then_region():
 
     result.tender.delivery_place = "г. Витебск"
     assert tender_region(result.tender) == REGION_VITEBSK
+
+
+def test_railway_traps_do_not_route_to_railway_topic():
+    for title in (
+        "Реконструкция улицы с переустройством трубы-переезда через канал",
+        "Текущий ремонт ограждения ГУО «Железнодорожного района г. Витебска»",
+        "Поставка шпалерных столбов",
+        "Закупка вагона-бытовки на шасси",
+        "Аренда автобуса-вагона",
+    ):
+        assert topic_for_text(title) != TOPIC_RAILWAY, title
+
+
+def test_real_railway_title_still_routes_to_railway_topic():
+    for title in (
+        "Рихтовка железнодорожного пути",
+        "Замена шпал и рельсов",
+        "Устройство настила железнодорожного переезда",
+    ):
+        assert topic_for_text(title) == TOPIC_RAILWAY, title

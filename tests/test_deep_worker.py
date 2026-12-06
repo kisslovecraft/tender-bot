@@ -137,7 +137,7 @@ def worker_config(config):
         deep_lock_wait_seconds=0.1,
         ai_lock_poll_seconds=0.01,
         deep_button_cooldown_minutes=60,
-        deep_button_max_age_hours=12,
+        deep_button_max_age_hours=0,
     )
 
 
@@ -225,9 +225,27 @@ def test_cooldown_after_finished_job(worker_config, db):
     assert "Недавно" in notifier.answers[-1][1]
 
 
-def test_stale_button_is_rejected(worker_config, db):
+def test_old_button_is_accepted_when_age_limit_disabled(worker_config, db):
     notifier = FakeNotifier()
     worker = make_worker(worker_config, db, notifier)
+
+    worker._handle_update(
+        db,
+        notifier,
+        make_update(date=int(time.time()) - 13 * 3600),
+    )
+
+    assert db.next_deep_job() is not None
+    assert notifier.answers[-1][1].startswith("✅")
+
+
+def test_stale_button_is_rejected_when_age_limit_set(worker_config, db):
+    notifier = FakeNotifier()
+    worker = make_worker(
+        replace(worker_config, deep_button_max_age_hours=1),
+        db,
+        notifier,
+    )
 
     worker._handle_update(
         db,

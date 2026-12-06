@@ -424,7 +424,7 @@ class DeepWorker:
 
         message_date = int(message.get("date") or 0)
         max_age = self.config.deep_button_max_age_hours * 3600
-        if message_date and time.time() - message_date > max_age:
+        if max_age > 0 and message_date and time.time() - message_date > max_age:
             log.warning(
                 "Воркер: кнопка %s устарела (%s ч)",
                 external_id,

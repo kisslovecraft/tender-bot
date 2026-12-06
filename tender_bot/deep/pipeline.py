@@ -12,6 +12,8 @@ from ..models import Tender
 from ..sources.goszakupki import GoszakupkiSource
 from ..textutils import is_expired, now_iso
 from .agents import DeepAgents
+from .distill import merge_line_items, positions_to_line_items
+from .tables import parse_resource_rows
 from .extract import ExtractedDocument, extract_all, total_chars
 from .llm import DeepLLM
 from .ocr import OCRSettings
@@ -56,6 +58,9 @@ class DeepAnalyzer:
     notifier: Any | None = None
     fetch_detail: bool = True
     _owns_http: bool = field(default=False, init=False, repr=False)
+    estimator: Any | None = field(default=None, init=False, repr=False)
+    web_prices: Any | None = field(default=None, init=False, repr=False)
+    search_prices: Any | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.http is None:
@@ -81,6 +86,69 @@ class DeepAnalyzer:
                 self.config.root / "config" / "prices.example.json",
             )
         self.agents = DeepAgents(self.llm, self.catalog)
+        self._init_estimator()
+
+    def _init_estimator(self) -> None:
+        """Wire the estimator: web sources first, model range as the fallback."""
+        from .estimator import Estimator
+        from .price_web import WebPriceService, load_sources
+        from .search_api import SearchPriceService, build_search_client
+
+        web_enabled = bool(getattr(self.config, "deep_price_web", True))
+        llm_enabled = bool(
+            getattr(self.config, "deep_price_llm_estimate", True)
+        )
+        if not web_enabled and not llm_enabled:
+            return
+
+        sources: list = []
+        interval = 3.0
+        if web_enabled:
+            sources, interval = load_sources(
+                getattr(self.config, "deep_price_sources_path", None)
+            )
+        if sources:
+            self.web_prices = WebPriceService(
+                sources,
+                db=self.db,
+                min_interval=interval,
+                ttl_hours=float(
+                    getattr(self.config, "deep_price_cache_hours", 24.0)
+                ),
+            )
+        self.search_prices = None
+        client = None
+        if getattr(self.config, "search_web", True):
+            client = build_search_client(self.config)
+            if client is not None:
+                self.search_prices = SearchPriceService(
+                    client,
+                    db=self.db,
+                    ttl_hours=float(
+                        getattr(self.config, "search_web_cache_hours", 168.0)
+                    ),
+                    max_results=int(
+                        getattr(self.config, "search_web_max_results", 3)
+                    ),
+                )
+        if (
+            self.web_prices is None
+            and self.search_prices is None
+            and not llm_enabled
+        ):
+            return
+        self.estimator = Estimator(
+            self.catalog,
+            self.web_prices,
+            llm=self.llm if llm_enabled else None,
+            search_prices=self.search_prices,
+        )
+        log.info(
+            "Сметчик: источников цен %d, интернет-поиск %s, оценка модели %s",
+            len(sources),
+            getattr(client, "name", "вкл") if self.search_prices is not None else "выкл",
+            "вкл" if llm_enabled else "выкл",
+        )
 
     def check(self) -> list[str]:
         assert self.llm is not None
@@ -163,18 +231,156 @@ class DeepAnalyzer:
                 ),
             ),
         )
+        if total_chars(extracted) == 0:
+            # No text at all: the agents would only produce noise (and waste
+            # six minutes of GPU). Record an honest "check" result instead.
+            log.warning(
+                "Глубокий анализ %s: нет извлечённого текста — агенты не вызываются",
+                tender.external_id,
+            )
+            data = {
+                "tender": tender_header(tender),
+                "documents": [document.to_dict() for document in stored],
+                "extraction": [document.to_dict() for document in extracted],
+                "finance": {},
+                "legal": {},
+                "final": {
+                    "verdict": "watch",
+                    "confidence": 0,
+                    "headline": "Нет извлечённого текста документов",
+                    "rule_notes": ["нет извлечённого текста документов"],
+                    "top_risks": [],
+                    "next_steps": ["Запросить документы у заказчика или проверить их вручную"],
+                },
+                "model": self.llm.model_name,
+                "created_at": now_iso(),
+                "error": "",
+            }
+            paths = write_deep_report(
+                getattr(
+                    self.config, "deep_reports_dir", self.config.report_dir / "deep"
+                ),
+                tender.external_id,
+                data,
+            )
+            self.db.save_deep_analysis(
+                tender.source,
+                tender.external_id,
+                model=data["model"],
+                verdict="watch",
+                confidence=0,
+                revenue_byn=tender.price_byn or 0,
+                cost_byn=0,
+                margin_byn=0,
+                margin_percent=0,
+                documents_count=len(stored),
+                extracted_chars=0,
+                report_path=str(paths.html),
+                result_json=json.dumps(data, ensure_ascii=False),
+                error="",
+            )
+            report(100, "Готово")
+            return DeepResult(tender=tender, data=data, paths=paths)
+
+        digests: list[dict] = []
+        other_docs: list[ExtractedDocument] = []
+        for document in extracted:
+            if document.text:
+                rows = parse_resource_rows(document.text)
+                if len(rows) >= 5:
+                    digests.append(
+                        {
+                            "name": document.name,
+                            "summary": f"таблица ресурсов: {len(rows)} строк",
+                            "positions": rows,
+                            "terms": [],
+                            "chars": document.chars,
+                            "chunks": 0,
+                        }
+                    )
+                    log.info(
+                        "Таблица ресурсов: %s — %d строк прочитано напрямую",
+                        document.name[:40],
+                        len(rows),
+                    )
+                    continue
+            other_docs.append(document)
+        if getattr(self.config, "deep_distill", True) and other_docs:
+            report(25, "Мини-агенты")
+            from .distill import Distiller
+            from .extract import document_priority
+
+            table_positions = sum(
+                len(digest.get("positions") or [])
+                for digest in digests
+                if not digest.get("chunks")
+            )
+            if table_positions >= 20:
+                # The estimate table already gave the numbers: project
+                # documentation would only repeat them and cost an hour of GPU.
+                other_docs = [
+                    document
+                    for document in other_docs
+                    if document_priority({"name": document.name}) <= 4
+                ]
+            distiller = Distiller(
+                self.llm,
+                max_documents=int(
+                    getattr(self.config, "deep_max_documents", 12)
+                ),
+            )
+            try:
+                digests += distiller.run(tender, other_docs)
+            except Exception:  # noqa: BLE001 - distillation is an enhancement
+                log.exception("Мини-агенты: документы не удалось разобрать")
+
         context = build_context(
             tender,
             extracted,
             self.catalog,
-            max_chars=getattr(self.config, "deep_max_total_chars", 24000),
+            max_chars=getattr(self.config, "deep_max_total_chars", 200000),
+            max_prompt_tokens=getattr(self.config, "deep_max_prompt_tokens", 9000),
+            digests=digests,
         )
-        report(30, "Текст")
-        report(40, "Финансы")
+        report(60, "Текст")
+        report(65, "Финансы")
         finance = self.agents.finance(context, tender)
-        report(65, "Право")
+        document_items = positions_to_line_items(
+            digests, revenue_byn=tender.price_byn or 0.0
+        )
+        if document_items:
+            finance["line_items"] = merge_line_items(
+                document_items, finance.get("line_items") or []
+            )
+            finance["document_items"] = len(document_items)
+            result = self.agents.catalog.calculate(
+                finance, revenue_byn=tender.price_byn
+            )
+            finance.update(result)
+            if result.get("items"):
+                # calculate() returns recomputed rows with totals; line_items is
+                # what the report and the digest read.
+                finance["line_items"] = result["items"]
+            log.info(
+                "Финансы: позиций из документов %d, всего строк %d",
+                len(document_items),
+                len(finance["line_items"]),
+            )
+        if self.estimator is not None:
+            stats = self.estimator.enrich(finance)
+            finance["price_web_stats"] = stats
+            if stats.get("web") or stats.get("search") or stats.get("model"):
+                # Prices were added to line_items after the first calculation:
+                # recalculate so they actually reach the cost and the margin.
+                result = self.agents.catalog.calculate(
+                    finance, revenue_byn=tender.price_byn
+                )
+                finance.update(result)
+                if result.get("items"):
+                    finance["line_items"] = result["items"]
+        report(75, "Право")
         legal = self.agents.legal(context)
-        report(85, "Вердикт")
+        report(90, "Вердикт")
         final = self.agents.aggregate(tender, finance, legal, extracted)
         analysis = self.db.get_analysis(tender.source, tender.external_id)
         data = {
@@ -186,6 +392,7 @@ class DeepAnalyzer:
             "finance": finance,
             "legal": legal,
             "final": final,
+            "digests": digests,
             "model": self.llm.model_name,
             "created_at": now_iso(),
             "error": "",

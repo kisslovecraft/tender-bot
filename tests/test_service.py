@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import pytest
 from tender_bot.db import Database
 from tender_bot.models import Analysis, Tender
 from tender_bot.service import RunStats, TenderBotService
+from tender_bot.sources.goszakupki import CollectionStats
 
 
 class FakeNotifier:
@@ -110,6 +112,49 @@ def test_run_once_stops_llm_lifecycle_after_error(config):
         service.run_once()
 
     assert service.llm_lifecycle.stopped == 1
+
+
+class FakeLock:
+    def __init__(self):
+        self.released = 0
+
+    def release(self) -> None:
+        self.released += 1
+
+
+def test_repass_stops_llm_lifecycle_after_success(config):
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = config
+    service.llm_lifecycle = FakeLifecycle()
+    lock = FakeLock()
+    service._wait_for_ai = lambda **kwargs: lock
+    service._repass_no_prefilter = lambda **kwargs: (1, [])
+
+    analyzed, missed = service.repass_no_prefilter()
+
+    assert analyzed == 1
+    assert missed == []
+    assert service.llm_lifecycle.stopped == 1
+    assert lock.released == 1
+
+
+def test_repass_stops_llm_lifecycle_after_error(config):
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = config
+    service.llm_lifecycle = FakeLifecycle()
+    lock = FakeLock()
+    service._wait_for_ai = lambda **kwargs: lock
+
+    def fail(**kwargs):
+        raise RuntimeError("boom")
+
+    service._repass_no_prefilter = fail
+
+    with pytest.raises(RuntimeError, match="boom"):
+        service.repass_no_prefilter()
+
+    assert service.llm_lifecycle.stopped == 1
+    assert lock.released == 1
 
 
 def test_run_once_skips_cycle_when_ai_is_busy(config, monkeypatch):
@@ -933,3 +978,138 @@ def test_repass_skips_already_analyzed_and_empty_missed_report(config, db, monke
     assert analyzed == 0
     assert analyzer.calls == 0
     assert missed == []
+
+
+def test_split_message_keeps_chunks_under_limit():
+    from tender_bot.service import _split_message
+
+    text = "\n".join("строка данных " * 10 for _ in range(200))
+    chunks = _split_message(text, limit=1000)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 1000 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_split_message_hard_splits_a_long_line():
+    from tender_bot.service import _split_message
+
+    text = "x" * 2500
+    chunks = _split_message(text, limit=1000)
+
+    assert len(chunks) == 3
+    assert all(len(chunk) <= 1000 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_repass_report_is_split_into_telegram_sized_messages(config):
+    notifier = FakeNotifier()
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = replace(config, telegram_alert_thread_id=59)
+    service.notifier = notifier
+
+    missed = [
+        {
+            "tender": make_tender(title="Очень длинное название тендера " * 10),
+            "analysis": make_analysis(
+                score=7,
+                reason="Очень длинное объяснение модели " * 10,
+            ),
+            "old_reason": "статус «Завершен»",
+        }
+        for _ in range(20)
+    ]
+
+    service._send_repass_report(
+        missed,
+        analyzed=20,
+        errors=0,
+        alert_to_telegram=True,
+        elapsed=60.0,
+    )
+
+    assert len(notifier.messages) >= 2
+    assert all(len(text) <= 4096 for text, _ in notifier.messages)
+    assert all(thread == 59 for _, thread in notifier.messages)
+
+
+class _FakeHealth:
+    def __init__(self):
+        self.success = []
+
+    def check_heartbeat(self):
+        return False
+
+    def check_zero_tenders(self, *args, **kwargs):
+        return False
+
+    def check_collection_drop(self, *args, **kwargs):
+        return False
+
+    def check_ai_errors(self, *args, **kwargs):
+        return None
+
+    def record_success(self, **kwargs):
+        self.success.append(kwargs)
+
+    def resolve(self, key):
+        return None
+
+    def write_status(self, path):
+        return None
+
+    def alert_once(self, key, text):
+        return True
+
+
+class _FakeSource:
+    def __init__(self, stats):
+        self.last_collection = stats
+
+    def collect(self, date_from, date_to):
+        return []
+
+
+class _FakeLLM:
+    def close(self):
+        return None
+
+
+def _cycle_service(config, db, stats):
+    service = TenderBotService.__new__(TenderBotService)
+    service.config = config
+    service.db = db
+    service.http = None
+    service.source = _FakeSource(stats)
+    service.ice = None
+    service._icetrade_init_error = ""
+    service.llm = _FakeLLM()
+    service.llm_lifecycle = None
+    service.notifier = None
+    service.health = _FakeHealth()
+    service.analyzer = None
+    service._stop = threading.Event()
+    return service
+
+
+def test_failed_collection_does_not_refresh_heartbeat(config, db, monkeypatch):
+    monkeypatch.setattr("tender_bot.service.wait_for_llm", lambda *a, **k: None)
+    service = _cycle_service(
+        config, db, CollectionStats(pages=0, page_errors=20, listing_total=None)
+    )
+
+    service._run_once(no_telegram=True)
+
+    assert service.health.success == []
+
+
+def test_empty_but_reachable_collection_refreshes_heartbeat(config, db, monkeypatch):
+    monkeypatch.setattr("tender_bot.service.wait_for_llm", lambda *a, **k: None)
+    service = _cycle_service(
+        config, db, CollectionStats(pages=5, page_errors=0, listing_total=0)
+    )
+
+    service._run_once(no_telegram=True)
+
+    assert len(service.health.success) == 1
+    assert service.health.success[0]["collected"] == 0

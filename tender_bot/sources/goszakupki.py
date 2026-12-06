@@ -484,7 +484,9 @@ class GoszakupkiSource:
 
         vitebsk = self._date_params(date_from, date_to)
         vitebsk["TendersSearch[region][]"] = str(self.config.vitebsk_region_id)
-        queries.append(("Витебская область", vitebsk, self.config.max_pages_per_query))
+        queries.append(
+            (self.config.region_name, vitebsk, self.config.max_pages_per_query)
+        )
 
         for keyword in self.config.extra_keywords:
             params = self._date_params(date_from, date_to)

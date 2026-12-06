@@ -9,22 +9,36 @@ echo  tender_bot installation
 echo ============================================================
 echo.
 
-where python >nul 2>&1
-if errorlevel 1 (
-    echo [ERROR] Python was not found in PATH.
-    echo Install Python 3.10+ from https://www.python.org/downloads/windows/
-    echo During installation check "Add python.exe to PATH".
-    pause
-    exit /b 1
-)
+set "PYTHON_OK=0"
+python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+if not errorlevel 1 set "PYTHON_OK=1"
+if "%PYTHON_OK%"=="1" goto python_ready
 
-python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
-if errorlevel 1 (
-    echo [ERROR] Python 3.10 or newer is required.
-    python --version
-    pause
-    exit /b 1
-)
+echo Python 3.10+ not found. Installing Python 3.12 via winget ...
+where winget >nul 2>&1
+if errorlevel 1 goto python_missing
+winget install --id Python.Python.3.12 --exact --source winget --silent ^
+    --accept-package-agreements --accept-source-agreements --disable-interactivity
+if errorlevel 1 echo [WARNING] winget could not install Python automatically.
+
+set "PYTHON_EXE="
+for /d %%D in ("%LocalAppData%\Programs\Python\Python3*") do if exist "%%D\python.exe" set "PYTHON_EXE=%%D\python.exe"
+if not defined PYTHON_EXE for /d %%D in ("C:\Program Files\Python3*") do if exist "%%D\python.exe" set "PYTHON_EXE=%%D\python.exe"
+if not defined PYTHON_EXE goto python_missing
+for %%P in ("%PYTHON_EXE%") do set "PATH=%%~dpP;%PATH%"
+"%PYTHON_EXE%" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+if errorlevel 1 goto python_missing
+echo Python installed: %PYTHON_EXE%
+goto python_ready
+
+:python_missing
+echo [ERROR] Python 3.10+ is required.
+echo Install Python from https://www.python.org/downloads/windows/
+echo During installation check "Add python.exe to PATH".
+pause
+exit /b 1
+
+:python_ready
 
 if not exist ".venv\Scripts\python.exe" (
     echo [1/4] Creating virtual environment .venv ...
