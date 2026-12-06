@@ -123,6 +123,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="резервная копия базы и конфигурации (архив в backups/)",
     )
     parser.add_argument(
+        "--demo-digest",
+        action="store_true",
+        help="собрать демонстрационный дайджест на вымышленных тендерах",
+    )
+    parser.add_argument(
         "--backup-dir",
         metavar="DIR",
         default=None,
@@ -1580,6 +1585,7 @@ def _main(argv: list[str] | None = None) -> int:
             args.search_check,
             args.doctor,
             args.backup,
+            args.demo_digest,
             args.digest,
             args.digest_live,
             args.export_outcomes is not None,
@@ -1620,6 +1626,13 @@ def _main(argv: list[str] | None = None) -> int:
 
         out_dir = Path(args.backup_dir) if args.backup_dir else None
         return run_backup(config, out_dir)
+    if args.demo_digest:
+        from tender_bot.demo import write_demo
+
+        path = write_demo(config)
+        print(f"Демонстрационный дайджест: {path}")
+        print("Данные вымышленные, база клиента не используется.")
+        return 0
     if args.init_client:
         return _run_init_client(config, args)
     if args.stats:

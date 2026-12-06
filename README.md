@@ -123,6 +123,7 @@
 | `python run.py --search-check "цемент 50 кг"` | Проверить Yandex Search API и поиск цен: выдача, открытые страницы, цены. |
 | `python run.py --doctor` | Диагностика: железо, модели, конфиг, задачи и архив `reports/doctor_*.zip` без секретов. |
 | `python run.py --backup [--backup-dir DIR]` | Резервная копия базы и конфигурации в `backups/`. |
+| `python run.py --demo-digest` | Демонстрационный дайджест на вымышленных тендерах в `reports/demo/`. |
 | `install_all.bat` | Установка в один проход: Python, зависимости, диагностика, llama.cpp, модели, профиль, задачи, проверка. |
 | `install_v2_tasks.bat` | Создать задачи v2: `TenderBotCollect` (каждые 4 ч), `TenderBotReview` (ежедневно 04:20) и `TenderBotDigestLive` (каждые 30 минут), скрыто. |
 | `install_models.bat` | Скачать GGUF-модели Gemma и Qwen в `data/models` и показать путь для `LLAMACPP_MODEL_PATH`. |

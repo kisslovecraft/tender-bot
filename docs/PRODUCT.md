@@ -127,6 +127,12 @@ install_all.bat /models:full /llama:yes /client:yes /tasks:yes
    разбор ночью, живой дайджест каждые 30 минут).
 9. Отправить тестовый дайджест: `python run.py --digest --digest-send`.
 
+## Демонстрация для клиента
+
+`python run.py --demo-digest` собирает `reports/demo/digest_demo.html` на
+вымышленных тендерах: активные, смета ИИ, риски, удачная закупка с ставками.
+База клиента не используется, данные можно показывать без NDA.
+
 ## Поддержка и диагностика
 
 - `doctor.bat` (или `run.py --doctor`) — отчёт и архив
