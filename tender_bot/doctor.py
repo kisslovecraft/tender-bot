@@ -256,6 +256,10 @@ def build_report(config, *, db_path: Path | None = None) -> DoctorReport:
     if not has_search:
         report.add("Поиск цен: ключей нет, только каталог/поставщики/оценка модели")
 
+    from .licensing import license_status
+
+    report.add(f"Лицензия: {license_status(config).message}")
+
     summary = _db_summary(db_path)
     if summary["exists"]:
         report.add(

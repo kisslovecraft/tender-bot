@@ -34,6 +34,7 @@ def test_report_warns_about_weak_machine(config, monkeypatch):
     text = report.text()
 
     assert "TenderBot" in text
+    assert "Лицензия" in text
     assert any("RAM" in problem for problem in report.problems)
     assert any("GGUF" in problem for problem in report.problems)
 

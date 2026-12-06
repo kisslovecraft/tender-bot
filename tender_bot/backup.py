@@ -23,6 +23,7 @@ CONFIG_FILES = (
     "config/client.json",
     "config/gate.json",
     "config/price_sources.json",
+    "config/license.key",
     "criteria.txt",
 )
 
