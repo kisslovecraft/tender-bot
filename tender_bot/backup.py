@@ -48,7 +48,7 @@ def create_backup(config, out_dir: Path | None = None) -> Path:
     root = Path(getattr(config, "root", Path.cwd()))
     out_dir = Path(out_dir or root / "backups").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     target = out_dir / f"tenderbot_{stamp}.zip"
     db_path = Path(getattr(config, "db_path", root / "data" / "tender_bot.sqlite3"))
 

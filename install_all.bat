@@ -7,6 +7,8 @@ set "PYTHONIOENCODING=utf-8"
 set "TENDERBOT_NO_PAUSE=1"
 
 set "DRY=0"
+set "NO_PAUSE="
+set "CHECK_FAILED="
 set "MODELS="
 set "TASKS="
 set "CLIENT="
@@ -16,6 +18,7 @@ set "LLAMA="
 if "%~1"=="" goto parsed
 if /i "%~1"=="/?" goto usage
 if /i "%~1"=="/dry-run" set "DRY=1"
+if /i "%~1"=="/no-pause" set "NO_PAUSE=1"
 if /i "%~1"=="/models:full" set "MODELS=full"
 if /i "%~1"=="/models:gemma" set "MODELS=gemma"
 if /i "%~1"=="/models:skip" set "MODELS=skip"
@@ -32,6 +35,7 @@ goto parse
 echo Usage: install_all.bat [options]
 echo.
 echo   /dry-run          show the plan without changing anything
+echo   /no-pause         do not wait for a key press at the end
 echo   /models:full      download Gemma and Qwen (~35 GB)
 echo   /models:gemma     download Gemma only (~4 GB)
 echo   /models:skip      do not download models
@@ -149,22 +153,32 @@ if "%DRY%"=="1" (
     echo   [dry-run] run.py --check
 ) else (
     ".venv\Scripts\python.exe" run.py --check
+    if errorlevel 1 (
+        set "CHECK_FAILED=1"
+        echo.
+        echo   [warning] --check found gaps: this is normal before config.env is filled.
+        echo       Finish config.env and run check.bat.
+    )
 )
 
 echo.
 echo ============================================================
-echo  Installation finished.
+if defined CHECK_FAILED (
+    echo  Installation finished with warnings.
+) else (
+    echo  Installation finished.
+)
 echo.
 echo  Next steps:
 echo    1. Put TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID into config.env.
 echo    2. Run: .venv\Scripts\python.exe run.py --digest --digest-send
 echo    3. Support bundle: doctor.bat
 echo ============================================================
-if "%DRY%"=="0" pause
+if not defined NO_PAUSE if "%DRY%"=="0" pause
 exit /b 0
 
 :fail
 echo.
 echo [ERROR] A step failed. Fix the message above and run install_all.bat again.
-if "%DRY%"=="0" pause
+if not defined NO_PAUSE if "%DRY%"=="0" pause
 exit /b 1
