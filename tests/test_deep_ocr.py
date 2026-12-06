@@ -16,11 +16,12 @@ from tender_bot.deep.ocr import (
 
 
 def _blank_pdf(path: Path) -> None:
-    pymupdf = pytest.importorskip("pymupdf")
-    document = pymupdf.open()
-    document.new_page(width=200, height=200)
-    document.save(str(path))
-    document.close()
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    with path.open("wb") as handle:
+        writer.write(handle)
 
 
 def test_ocr_settings_defaults() -> None:
@@ -96,7 +97,7 @@ def test_bad_text_layer_is_replaced_by_ocr(
     monkeypatch.setattr(
         pdf_reader,
         "_read_layers",
-        lambda pdf_path, pymupdf: (
+        lambda pdf_path: (
             ["ТDудозатDаты Dабочих и экспJlyamaцш машпн"],
             [0.2],
         ),
@@ -127,7 +128,7 @@ def test_clean_text_layer_is_not_ocrd(
     monkeypatch.setattr(
         pdf_reader,
         "_read_layers",
-        lambda pdf_path, pymupdf: (
+        lambda pdf_path: (
             ["Текущий ремонт кровельного покрытия библиотеки"],
             [1.0],
         ),
@@ -141,7 +142,7 @@ def test_clean_text_layer_is_not_ocrd(
 
     assert "ремонт кровельного" in result.text
     assert result.ocr_pages == 0
-    assert result.note == "PyMuPDF"
+    assert result.note == "pypdf"
 
 
 def test_ocr_that_loses_too_much_text_is_rejected(
@@ -153,7 +154,7 @@ def test_ocr_that_loses_too_much_text_is_rejected(
     monkeypatch.setattr(
         pdf_reader,
         "_read_layers",
-        lambda pdf_path, pymupdf: ([layer], [0.7]),
+        lambda pdf_path: ([layer], [0.7]),
     )
 
     def short_ocr(pdf_path, *, pages=None, settings=None, **kwargs):

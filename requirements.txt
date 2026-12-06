@@ -6,7 +6,9 @@ truststore>=0.10
 # Deep analysis: document extraction and OCR/vision helpers.
 pypdf>=5.0
 pillow>=10.0
-pymupdf>=1.24
+# Page rendering for OCR (BSD/Apache). PyMuPDF is deliberately not used:
+# it is AGPL-3.0 and cannot ship with a proprietary license.
+pypdfium2>=4.30
 # Old BIFF .xls (сметы из 1С): real tables instead of binary noise.
 xlrd>=2.0
 pywin32>=306; sys_platform == "win32"

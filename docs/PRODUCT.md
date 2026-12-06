@@ -206,4 +206,4 @@ install_all.bat /models:full /llama:yes /client:yes /tasks:yes
 - [ ] тестовый сбор и дайджест пришли в Telegram клиента;
 - [ ] клиент понимает, что протоколы появляются после торгов;
 - [ ] подписан EULA и договор, описана поддержка (обновления, реакция на сбои);
-- [ ] решён вопрос с лицензией PyMuPDF (`docs/THIRD_PARTY.md`).
+- [x] решён вопрос с лицензией PyMuPDF: заменён на `pypdf` + `pypdfium2` (`docs/THIRD_PARTY.md`).

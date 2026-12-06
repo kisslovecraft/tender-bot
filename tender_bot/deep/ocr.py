@@ -434,14 +434,14 @@ def _tesseract_page_text(
 ) -> str:
     raw_png = tmp / f"page_{index:03d}_raw.png"
     gray_png = tmp / f"page_{index:03d}_gray.png"
-    page.get_pixmap(dpi=settings.dpi).save(str(raw_png))
+    _render_png(page, settings.dpi, None, raw_png)
     _prepare_png(raw_png, gray_png, autocontrast=False)
     output = _run_tesseract(choice, gray_png, settings.psm, tsv=True)
     words = _parse_tesseract_tsv(
         output,
         scale=72.0 / settings.dpi,
-        origin_x=page.rect.x0,
-        origin_y=page.rect.y0,
+        origin_x=0.0,
+        origin_y=0.0,
     )
     if words:
         return _words_to_text(words)
@@ -449,14 +449,61 @@ def _tesseract_page_text(
     return _run_tesseract(choice, gray_png, settings.psm, tsv=False).strip()
 
 
-def _tile_rects(rect, dpi: int, max_dim: int) -> tuple[int, list]:
+@dataclass(frozen=True)
+class _Rect:
+    """Page rectangle in points with the top-left origin (PyMuPDF order)."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @property
+    def width(self) -> float:
+        return self.x1 - self.x0
+
+    @property
+    def height(self) -> float:
+        return self.y1 - self.y0
+
+
+@dataclass
+class _PdfPage:
+    """Adapter over ``pypdfium2.PdfPage`` with the attributes OCR code needs."""
+
+    page: object
+    width: float
+    height: float
+
+    @property
+    def rect(self) -> _Rect:
+        return _Rect(0.0, 0.0, self.width, self.height)
+
+
+def _render_png(
+    page: _PdfPage, dpi: int, clip: _Rect | None, target: Path
+) -> None:
+    """Render a page (or a tile of it) to PNG with pypdfium2."""
+    scale = max(0.1, float(dpi) / 72.0)
+    crop = (0.0, 0.0, 0.0, 0.0)
+    if clip is not None:
+        # pypdfium2.crop is the amount cut off (left, bottom, right, top).
+        crop = (
+            max(0.0, clip.x0),
+            max(0.0, page.height - clip.y1),
+            max(0.0, page.width - clip.x1),
+            max(0.0, clip.y0),
+        )
+    image = page.page.render(scale=scale, crop=crop).to_pil()
+    image.save(str(target))
+
+
+def _tile_rects(rect: _Rect, dpi: int, max_dim: int) -> tuple[int, list]:
     """Split a page into tiles no larger than the OCR engine accepts.
 
     Returns the effective DPI (reduced for enormous pages) and page-space
     rectangles with a small overlap so words at the seam are not cut in half.
     """
-    import pymupdf  # type: ignore[import-not-found]
-
     dpi = max(72, int(dpi))
     while True:
         width = rect.width * dpi / 72.0
@@ -478,7 +525,7 @@ def _tile_rects(rect, dpi: int, max_dim: int) -> tuple[int, list]:
             y0 = max(rect.y0, rect.y0 + row * tile_h - overlap_y)
             x1 = min(rect.x1, rect.x0 + (col + 1) * tile_w + overlap_x)
             y1 = min(rect.y1, rect.y0 + (row + 1) * tile_h + overlap_y)
-            rects.append(pymupdf.Rect(x0, y0, x1, y1))
+            rects.append(_Rect(x0, y0, x1, y1))
     return dpi, rects
 
 
@@ -531,8 +578,7 @@ def _windows_page_words(
     for number, clip in enumerate(clips):
         raw = tmp / f"page_{index:03d}_{number:02d}.png"
         prepared = tmp / f"page_{index:03d}_{number:02d}_gray.png"
-        pixmap = page.get_pixmap(dpi=effective_dpi, clip=clip)
-        pixmap.save(str(raw))
+        _render_png(page, effective_dpi, clip, raw)
         _prepare_png(raw, prepared)
         tiles.append((prepared, clip))
 
@@ -640,9 +686,9 @@ def ocr_pdf_pages(
 ) -> OCRPagesResult:
     """OCR selected pages of a PDF (zero-based indices) and return their text."""
     try:
-        import pymupdf  # type: ignore[import-not-found]
+        import pypdfium2 as pdfium  # type: ignore[import-not-found]
     except Exception as exc:  # noqa: BLE001 - optional dependency
-        raise OCRError("не установлен pymupdf") from exc
+        raise OCRError("не установлен pypdfium2") from exc
 
     options = settings or OCRSettings(
         max_pages=max_pages,
@@ -661,9 +707,9 @@ def ocr_pdf_pages(
     )
     choice = _select_engine(options)
 
-    document = pymupdf.open(str(path))
+    document = pdfium.PdfDocument(str(path))
     try:
-        total_pages = int(document.page_count)
+        total_pages = len(document)
         if pages is None:
             indices = list(range(min(total_pages, options.max_pages)))
         else:
@@ -680,7 +726,9 @@ def ocr_pdf_pages(
         with tempfile.TemporaryDirectory(prefix="tender_ocr_") as tmp:
             directory = Path(tmp)
             for index in indices:
-                page = document.load_page(index)
+                raw_page = document[index]
+                width, height = raw_page.get_size()
+                page = _PdfPage(raw_page, float(width), float(height))
                 text, language = _ocr_page_sync(
                     page,
                     settings=options,

@@ -1,7 +1,8 @@
 """Structure-aware PDF reading: page-by-page text plus OCR only where needed.
 
-Digital pages are read with PyMuPDF, which preserves reading order better than
-``pypdf``. Pages with no usable text layer, or with a text layer produced by a
+Digital pages are read with ``pypdf`` (BSD-3-Clause), which keeps the product
+free of the AGPL PyMuPDF dependency. Pages with no usable text layer, or with a
+text layer produced by a
 bad OCR pass (mixed Cyrillic/Latin words are a strong signal), are re-read with
 Windows OCR. Each page keeps its own source, so a mixed PDF (digital text plus
 scanned inserts) is handled page by page instead of all-or-nothing.
@@ -86,17 +87,26 @@ def _clean(text: str) -> str:
     return "\n".join(result).strip()
 
 
-def _read_layers(path: Path, pymupdf) -> tuple[list[str], list[float]]:
-    document = pymupdf.open(str(path))
-    try:
-        layers: list[str] = []
-        qualities: list[float] = []
-        for index in range(int(document.page_count)):
-            text = _clean(document.load_page(index).get_text("text", sort=True))
-            layers.append(text)
-            qualities.append(text_quality(text))
-    finally:
-        document.close()
+def _read_layers(path: Path) -> tuple[list[str], list[float]]:
+    """Text layer per page with pypdf; encrypted files are opened empty-password."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(path))
+    if reader.is_encrypted:
+        try:
+            reader.decrypt("")
+        except Exception as exc:  # noqa: BLE001 - protected PDF, keep pages empty
+            log.warning("PDF %s защищён паролем: %s", Path(path).name, exc)
+    layers: list[str] = []
+    qualities: list[float] = []
+    for page in reader.pages:
+        try:
+            text = _clean(page.extract_text() or "")
+        except Exception as exc:  # noqa: BLE001 - one bad page must not kill the doc
+            log.warning("pypdf не прочитал страницу %s: %s", Path(path).name, exc)
+            text = ""
+        layers.append(text)
+        qualities.append(text_quality(text))
     return layers, qualities
 
 
@@ -104,14 +114,9 @@ def read_pdf(
     path: Path | str, settings: OCRSettings | None = None
 ) -> PDFReadResult:
     """Read a PDF page by page, using OCR where the text layer is missing/bad."""
-    try:
-        import pymupdf  # type: ignore[import-not-found]
-    except Exception as exc:  # noqa: BLE001 - optional dependency
-        raise RuntimeError("не установлен pymupdf") from exc
-
     path = Path(path)
     options = settings if settings is not None else OCRSettings()
-    layers, qualities = _read_layers(path, pymupdf)
+    layers, qualities = _read_layers(path)
     total = len(layers)
 
     ocr_texts: dict[int, str] = {}
@@ -171,7 +176,7 @@ def read_pdf(
             parts.append(text)
     full_text = "\n\n".join(parts).strip()
 
-    note_parts = ["PyMuPDF"]
+    note_parts = ["pypdf"]
     if ocr_pages:
         label = {
             "tesseract": "Tesseract",
