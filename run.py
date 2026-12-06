@@ -118,6 +118,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="диагностика: железо, модели, конфиг, задачи и архив для поддержки",
     )
     parser.add_argument(
+        "--license",
+        action="store_true",
+        help="показать статус лицензии и ID компьютера",
+    )
+    parser.add_argument(
+        "--license-install",
+        metavar="FILE",
+        default=None,
+        help="установить файл лицензии",
+    )
+    parser.add_argument(
         "--backup",
         action="store_true",
         help="резервная копия базы и конфигурации (архив в backups/)",
@@ -976,7 +987,13 @@ def _run_digest(config: Config, args: argparse.Namespace) -> int:
 
 def _run_review(config: Config, args: argparse.Namespace) -> int:
     """Process the v2 review queue and print the three-state decisions."""
+    from tender_bot.licensing import feature_allowed
     from tender_bot.review import STATE_LABELS, ReviewRunner
+
+    allowed, message = feature_allowed(config, "deep_review")
+    if not allowed:
+        print(message)
+        return 3
 
     db = Database(config.db_path)
     runner = ReviewRunner(config, db)
@@ -1040,6 +1057,14 @@ def _gpu_busy(config: Config) -> bool:
 def _run_gate_sync(config: Config, args: argparse.Namespace) -> int:
     """Persist gate verdicts and enqueue the passing tenders for review."""
     from tender_bot.gate import GateRules, TenderGate, sync_pass
+
+    if getattr(args, "gate_agent", False):
+        from tender_bot.licensing import feature_allowed
+
+        allowed, message = feature_allowed(config, "ai_gate_agent")
+        if not allowed:
+            print(message)
+            return 3
 
     db = Database(config.db_path)
     llm = None
@@ -1285,6 +1310,9 @@ def _run_check(config: Config) -> int:
         print(f"Ошибка конфигурации: {exc}")
         return 1
     try:
+        from tender_bot.licensing import license_status
+
+        print(f"Лицензия: {license_status(config).message}")
         ok = service.check()
         try:
             import psutil
@@ -1410,6 +1438,12 @@ def _build_deep_llm(config: Config, args: argparse.Namespace) -> DeepLLM:
 
 
 def _run_deep(config: Config, args: argparse.Namespace) -> int:
+    from tender_bot.licensing import feature_allowed
+
+    allowed, message = feature_allowed(config, "deep_review")
+    if not allowed:
+        print(message)
+        return 3
     if args.deep_send:
         if not config.telegram_enabled:
             print("Telegram отключён в config.env (TELEGRAM_ENABLED=false).")
@@ -1586,6 +1620,8 @@ def _main(argv: list[str] | None = None) -> int:
             args.doctor,
             args.backup,
             args.demo_digest,
+            args.license,
+            args.license_install,
             args.digest,
             args.digest_live,
             args.export_outcomes is not None,
@@ -1615,6 +1651,24 @@ def _main(argv: list[str] | None = None) -> int:
     )
     log.info("tender_bot %s", __version__)
 
+    if args.license:
+        from tender_bot.licensing import status_text
+
+        print(status_text(config))
+        return 0
+    if args.license_install:
+        from tender_bot.licensing import LicenseError, install_license
+
+        try:
+            info = install_license(config, args.license_install)
+        except LicenseError as exc:
+            print(f"Лицензия не установлена: {exc}")
+            return 2
+        print(
+            f"Лицензия установлена: {info.company or '—'}, "
+            f"действует до {info.expires or 'бессрочно'}."
+        )
+        return 0
     if args.doctor:
         from tender_bot.doctor import run_doctor
 

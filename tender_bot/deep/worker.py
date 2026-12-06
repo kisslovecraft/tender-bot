@@ -76,6 +76,7 @@ class DeepWorker:
         self._stop = threading.Event()
         self._poll_thread: threading.Thread | None = None
         self._recovered = False
+        self._license_warned = False
 
     def _default_analyzer(self) -> DeepAnalyzer:
         return DeepAnalyzer(self.config, self.db, notifier=self.notifier)
@@ -125,6 +126,17 @@ class DeepWorker:
         """Claim and execute one pending job. Returns False if the queue is empty."""
         self.db.init()
         self._recover_once()
+        from ..licensing import feature_allowed
+
+        allowed, message = feature_allowed(self.config, "deep_review")
+        if not allowed:
+            # Keep the queue intact: after a valid key is installed the worker
+            # picks the jobs up without a restart.
+            if not self._license_warned:
+                log.warning("Воркер: %s", message)
+                self._license_warned = True
+            return False
+        self._license_warned = False
         row = self.db.next_deep_job()
         if row is None:
             return False

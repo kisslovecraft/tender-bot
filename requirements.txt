@@ -15,3 +15,5 @@ pywin32>=306; sys_platform == "win32"
 # Windows built-in OCR (Windows.Media.Ocr) for scanned PDFs and images.
 # Tesseract itself is a native program: run scripts/install_tesseract.ps1.
 winsdk>=1.0.0b10; sys_platform == "win32"
+# Ed25519 signatures for offline license keys.
+cryptography>=42

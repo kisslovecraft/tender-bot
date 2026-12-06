@@ -8,6 +8,10 @@ __pycache__/
 # Local configuration and secrets
 config.env
 config.env.*
+# License signing key (seller) and installed customer key
+license_private.pem
+license.key
+config/license.key
 # Per-client profile and gate rules (created by --init-client)
 config/client.json
 config/gate.json

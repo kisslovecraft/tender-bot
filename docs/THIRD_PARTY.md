@@ -17,6 +17,7 @@
 | `pywin32` | PSF-2.0 | да | |
 | `winsdk` | MIT | да | |
 | `pypdfium2` | Apache-2.0 / BSD-3-Clause | да | рендер страниц PDF для OCR |
+| `cryptography` | Apache-2.0 / BSD-3-Clause | да | подпись лицензий Ed25519 |
 
 ### PyMuPDF заменён (лицензионный риск снят)
 

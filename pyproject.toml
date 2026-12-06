@@ -1,6 +1,6 @@
 [project]
 name = "tender-bot"
-version = "1.0.0"
+version = "1.1.0"
 description = "Тендерный бот goszakupki.by / icetrade.by с локальным анализом Ollama"
 requires-python = ">=3.11"
 # Исполняемые зависимости описаны в requirements.txt (здесь их не дублируем).

@@ -12,6 +12,17 @@ def test_run_status_without_saved_state(config, capsys):
     assert (config.data_dir / "status.json").exists()
 
 
+def test_review_stops_without_a_license(config, monkeypatch):
+    monkeypatch.setattr(
+        "tender_bot.licensing.feature_allowed",
+        lambda config, feature="": (False, "нужен ключ"),
+    )
+
+    code = run_module._run_review(config, argparse.Namespace(review_limit=0))
+
+    assert code == 3
+
+
 def test_telegram_status_without_token_is_a_hint():
     status = run_module._telegram_status("")
 

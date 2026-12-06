@@ -124,6 +124,8 @@
 | `python run.py --doctor` | Диагностика: железо, модели, конфиг, задачи и архив `reports/doctor_*.zip` без секретов. |
 | `python run.py --backup [--backup-dir DIR]` | Резервная копия базы и конфигурации в `backups/`. |
 | `python run.py --demo-digest` | Демонстрационный дайджест на вымышленных тендерах в `reports/demo/`. |
+| `python run.py --license` | Статус лицензии, ID компьютера и остаток пробного периода. |
+| `python run.py --license-install license.key` | Установить файл лицензии, выданный продавцом. |
 | `install_all.bat` | Установка в один проход: Python, зависимости, диагностика, llama.cpp, модели, профиль, задачи, проверка. |
 | `install_v2_tasks.bat` | Создать задачи v2: `TenderBotCollect` (каждые 4 ч), `TenderBotReview` (ежедневно 04:20) и `TenderBotDigestLive` (каждые 30 минут), скрыто. |
 | `install_models.bat` | Скачать GGUF-модели Gemma и Qwen в `data/models` и показать путь для `LLAMACPP_MODEL_PATH`. |
@@ -463,6 +465,8 @@ python run.py --deep --deep-id auc0003824777 --deep-force-docs
 | `SEARCH_WEB_MAX_RESULTS` | `3` | Сколько верхних белорусских страниц открывать по каждому запросу. |
 | `SEARCH_WEB_CACHE_HOURS` | `168` | Сколько часов хранить результаты поиска в `search_cache`. |
 | `SEARCH_WEB_TIMEOUT` | `30` | Таймаут одного запроса к Yandex Search API, секунды. |
+| `LICENSE_MODE` | `enforce` | `enforce` — 14-дневный пробный период и ключ для глубокого разбора; `off` — без проверки (машина продавца). |
+| `LICENSE_PATH` | `config/license.key` | Где лежит установленный файл лицензии. |
 
 Важно:
 
@@ -560,6 +564,35 @@ python run.py --deep --deep-id auc0003824777 --deep-force-docs
 ```bat
 python run.py --price-scan
 ```
+
+## Лицензия
+
+Глубокий разбор и ИИ-агент шлюза работают 14 дней в пробном режиме, затем
+требуют офлайн-ключ. Сбор, шлюз по правилам и дайджест работают всегда, поэтому
+после окончания лицензии клиент не теряет данные.
+
+Клиент присылает ID компьютера:
+
+```bat
+python run.py --license
+```
+
+Продавец выдаёт ключ на своей машине (приватный ключ в поставку не входит):
+
+```bat
+python tools/make_license.py --company "ООО ..." --machine <ID> --months 12 --out license.key
+```
+
+Клиент устанавливает файл:
+
+```bat
+python run.py --license-install license.key
+```
+
+Ключ — JSON с подписью Ed25519, привязан к компьютеру и имеет дату окончания.
+`LICENSE_MODE=off` отключает проверку (машина продавца). Публичный ключ лежит в
+`tender_bot/license_public.pem`, приватный — `license_private.pem` (в git не
+попадает; потеря означает новые ключи всем клиентам).
 
 ## Шлюз v2: что попадает в разбор
 

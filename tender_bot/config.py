@@ -198,6 +198,11 @@ class Config:
     # Yandex Search API: looks up prices for positions the catalog and the
     # supplier pages could not price. Requires a billing account and the
     # yc.search-api.execute key scope.
+    # Offline license: enforce = trial/deep-review gating, off = seller machine.
+    license_mode: str = "enforce"
+    license_path: Path = field(
+        default_factory=lambda: ROOT / "config" / "license.key"
+    )
     search_web: bool = True
     # auto = Yandex when its key is set, otherwise SerpApi.
     search_provider: str = "auto"
@@ -375,6 +380,12 @@ class Config:
             ),
             deep_price_llm_estimate=_bool(
                 os.getenv("DEEP_PRICE_LLM_ESTIMATE"), True
+            ),
+            license_mode=(
+                os.getenv("LICENSE_MODE", "enforce").strip().lower() or "enforce"
+            ),
+            license_path=_path(
+                os.getenv("LICENSE_PATH"), ROOT / "config" / "license.key"
             ),
             search_web=_bool(os.getenv("SEARCH_WEB_ENABLED"), True),
             search_provider=(
