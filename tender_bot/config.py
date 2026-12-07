@@ -165,6 +165,12 @@ class Config:
     deep_prices_path: Path = field(default_factory=lambda: ROOT / "data" / "prices.json")
     deep_ai_url: str = ""
     deep_model_hint: str = "qwen"
+    # Remote/cloud OpenAI-compatible endpoint for the deep model.
+    deep_ai_key: str = ""
+    deep_model_name: str = ""
+    # Main/gate endpoint can also require a key (cloud fallback).
+    llamacpp_api_key: str = ""
+    llamacpp_model_name: str = ""
     deep_min_score: int = 6
     deep_max_documents: int = 12
     deep_max_file_mb: int = 40
@@ -344,6 +350,10 @@ class Config:
             deep_prices_path=_path(os.getenv("DEEP_PRICES_PATH"), data_dir / "prices.json"),
             deep_ai_url=os.getenv("DEEP_AI_URL", "").strip().rstrip("/"),
             deep_model_hint=os.getenv("DEEP_MODEL_HINT", "qwen").strip(),
+            deep_ai_key=os.getenv("DEEP_AI_KEY", "").strip(),
+            deep_model_name=os.getenv("DEEP_MODEL_NAME", "").strip(),
+            llamacpp_api_key=os.getenv("LLAMACPP_API_KEY", "").strip(),
+            llamacpp_model_name=os.getenv("LLAMACPP_MODEL_NAME", "").strip(),
             deep_min_score=_int(os.getenv("DEEP_MIN_SCORE"), 6),
             deep_max_documents=_int(os.getenv("DEEP_MAX_DOCUMENTS"), 12),
             deep_max_file_mb=_int(os.getenv("DEEP_MAX_FILE_MB"), 40),

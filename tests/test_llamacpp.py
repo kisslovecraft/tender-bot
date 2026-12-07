@@ -352,3 +352,32 @@ def test_client_shrinks_prompt_when_context_exceeded(config, tmp_path):
     assert result == {"ok": True}
     assert len(sizes) == 2
     assert sizes[1] < sizes[0] * 0.9
+
+def test_client_uses_api_key_and_model_name(config):
+    client = LlamaCppClient(
+        replace(
+            config,
+            llamacpp_api_key="secret",
+            llamacpp_model_name="qwen-max",
+        )
+    )
+
+    assert client.session.headers["Authorization"] == "Bearer secret"
+    assert client._payload("system", "user")["model"] == "qwen-max"
+
+
+def test_deep_llm_uses_cloud_key_and_model(config):
+    from tender_bot.deep.llm import DeepLLM
+
+    cfg = replace(
+        config,
+        deep_ai_url="https://cloud.example",
+        deep_ai_key="cloud-key",
+        deep_model_name="qwen-max",
+        deep_model_hint="",
+    )
+
+    llm = DeepLLM(cfg)
+
+    assert llm.client.session.headers["Authorization"] == "Bearer cloud-key"
+    assert llm.client._payload("system", "user")["model"] == "qwen-max"

@@ -7,7 +7,8 @@
 **Внедрение у клиента:** профиль компании, город и падежи вынесены в
 `config/client.json`, правила — в `config/gate.json`. Мастер настройки:
 `python run.py --init-client`. Подробная инструкция для продажи и установки —
-`docs/PRODUCT.md`, план развития — `docs/ROADMAP.md`, цены — `docs/PRICING.md`.
+`docs/PRODUCT.md`, план развития — `docs/ROADMAP.md`, цены — `docs/PRICING.md`,
+поддержка — `docs/SUPPORT.md`.
 
 ---
 
@@ -478,6 +479,10 @@ python run.py --deep --deep-id auc0003824777 --deep-force-docs
 | `LICENSE_PATH` | `config/license.key` | Где лежит установленный файл лицензии. |
 | `UPDATE_URL` | — | Адрес подписанного `version.json` на хостинге продавца. |
 | `UPDATE_CHECK_MINUTES` | `60` | Как часто `--update-auto` проверяет обновление перед задачами. |
+| `DEEP_AI_KEY` | — | Bearer-ключ облачного endpoint глубокого разбора. |
+| `DEEP_MODEL_NAME` | — | Имя модели в облаке (например, `qwen-max`). |
+| `LLAMACPP_API_KEY` | — | Ключ основного OpenAI-совместимого endpoint. |
+| `LLAMACPP_MODEL_NAME` | — | Имя модели основного endpoint. |
 
 Важно:
 
@@ -604,6 +609,25 @@ python run.py --license-install license.key
 `LICENSE_MODE=off` отключает проверку (машина продавца). Публичный ключ лежит в
 `tender_bot/license_public.pem`, приватный — `license_private.pem` (в git не
 попадает; потеря означает новые ключи всем клиентам).
+
+## Облачная модель
+
+Если на компьютере нет 8+ ГБ VRAM или 32 ГБ RAM, глубокий разбор можно
+отправить на OpenAI-совместимый endpoint (OpenAI, OpenRouter, свой сервер):
+
+```ini
+DEEP_AI_URL=https://api.example.com
+DEEP_AI_KEY=...
+DEEP_MODEL_NAME=qwen-max
+DEEP_AUTOSTART=false
+DEEP_MODEL_HINT=
+```
+
+URL — корень сервера без `/v1`: клиент сам добавляет `/v1/chat/completions`.
+Так же переводится основной endpoint (`LLAMACPP_API_KEY`,
+`LLAMACPP_MODEL_NAME`). Мастер настройки делает это на вкладке «Модель»:
+выберите «Облачный endpoint», введите URL, ключ и имя модели, нажмите
+«Проверить endpoint».
 
 ## Обновления
 

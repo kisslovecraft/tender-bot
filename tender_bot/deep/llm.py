@@ -45,6 +45,14 @@ class DeepLLM:
                 config,
                 llamacpp_url=self.url,
                 llamacpp_model_path="",
+                llamacpp_api_key=(
+                    getattr(config, "deep_ai_key", "")
+                    or getattr(config, "llamacpp_api_key", "")
+                ),
+                llamacpp_model_name=(
+                    getattr(config, "deep_model_name", "")
+                    or getattr(config, "llamacpp_model_name", "")
+                ),
                 ai_timeout=getattr(config, "deep_timeout", config.ai_timeout),
                 ai_num_predict=getattr(config, "deep_num_predict", config.ai_num_predict),
             )

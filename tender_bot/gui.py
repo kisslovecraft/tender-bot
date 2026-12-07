@@ -92,6 +92,7 @@ class SetupWizard(tk.Tk):
         self.notebook.pack(side="top", fill="both", expand=True, padx=16, pady=8)
         self._build_company()
         self._build_telegram()
+        self._build_model()
         self._build_license()
         self._build_search()
         self._build_updates()
@@ -167,6 +168,62 @@ class SetupWizard(tk.Tk):
         ttk.Button(
             buttons, text="Отправить тест", command=self._send_test
         ).pack(side="left", padx=8)
+
+    def _build_model(self) -> None:
+        frame = ttk.Frame(self.notebook, padding=12)
+        frame.columnconfigure(1, weight=1)
+        self.notebook.add(frame, text="Модель")
+
+        self.model_mode = tk.StringVar(value="local")
+        modes = ttk.Frame(frame)
+        modes.grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
+        ttk.Radiobutton(
+            modes,
+            text="Локальная модель (Qwen/Gemma)",
+            value="local",
+            variable=self.model_mode,
+            command=self._toggle_model_fields,
+        ).pack(side="left")
+        ttk.Radiobutton(
+            modes,
+            text="Облачный OpenAI-совместимый endpoint",
+            value="cloud",
+            variable=self.model_mode,
+            command=self._toggle_model_fields,
+        ).pack(side="left", padx=12)
+
+        self.local_url = self._entry(frame, 1, "Локальный DEEP_AI_URL")
+        self.cloud_url = self._entry(frame, 2, "Облачный URL (без /v1)")
+        self.cloud_key = self._entry(frame, 3, "Ключ облака", show="*")
+        self.cloud_model = self._entry(frame, 4, "Имя модели в облаке")
+        self.model_check = ttk.Button(
+            frame, text="Проверить endpoint", command=self._check_model
+        )
+        self.model_check.grid(row=5, column=0, sticky="w", pady=10)
+        self._cloud_widgets = [
+            frame.grid_slaves(row=row, column=1)[0] for row in (2, 3, 4)
+        ] + [self.model_check]
+
+        ttk.Label(
+            frame,
+            text=(
+                "Локально: Qwen4 — качественно, Gemma — быстро. Модели ставит "
+                "install_models.bat. Облако нужно, если на компьютере нет 8+ ГБ "
+                "VRAM или 32 ГБ RAM: укажите URL и ключ, локальный сервер "
+                "запускаться не будет."
+            ),
+            wraplength=640,
+            foreground="#555",
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=6)
+
+    def _toggle_model_fields(self) -> None:
+        cloud = self.model_mode.get() == "cloud"
+        state = "normal" if cloud else "disabled"
+        for widget in getattr(self, "_cloud_widgets", []):
+            try:
+                widget.configure(state=state)
+            except tk.TclError:
+                pass
 
     def _build_license(self) -> None:
         frame = ttk.Frame(self.notebook, padding=12)
@@ -314,6 +371,21 @@ class SetupWizard(tk.Tk):
         self.update_url.set(self.config.update_url)
         self.update_minutes.set(str(self.config.update_check_minutes))
 
+        current_url = (self.config.deep_ai_url or "http://127.0.0.1:8081").strip()
+        cloud = bool(self.config.deep_ai_key) or (
+            bool(current_url)
+            and "127.0.0.1" not in current_url
+            and "localhost" not in current_url
+        )
+        self.model_mode.set("cloud" if cloud else "local")
+        self.local_url.set(
+            "http://127.0.0.1:8081" if cloud else current_url
+        )
+        self.cloud_url.set(current_url if cloud else "")
+        self.cloud_key.set(self.config.deep_ai_key)
+        self.cloud_model.set(self.config.deep_model_name)
+        self._toggle_model_fields()
+
         status = license_status(self.config)
         self.machine.set(status.machine)
         self.license_status.set(status.message)
@@ -381,6 +453,26 @@ class SetupWizard(tk.Tk):
             "UPDATE_URL": self.update_url.get().strip(),
             "UPDATE_CHECK_MINUTES": self.update_minutes.get().strip() or "60",
         }
+
+        cloud_model = self.model_mode.get() == "cloud"
+        cloud_url = self.cloud_url.get().strip()
+        if cloud_model and not cloud_url.startswith(("http://", "https://")):
+            messagebox.showerror(
+                "Модель", "Укажите облачный URL, начиная с http:// или https://."
+            )
+            return False
+        local_url = self.local_url.get().strip() or "http://127.0.0.1:8081"
+        values.update(
+            {
+                "DEEP_AUTOSTART": "false" if cloud_model else "true",
+                "DEEP_AI_URL": cloud_url if cloud_model else local_url,
+                "DEEP_AI_KEY": self.cloud_key.get().strip() if cloud_model else "",
+                "DEEP_MODEL_NAME": (
+                    self.cloud_model.get().strip() if cloud_model else ""
+                ),
+                "DEEP_MODEL_HINT": "" if cloud_model else "qwen",
+            }
+        )
         update_env_file(self.root_dir / "config.env", values)
         self.config = replace(
             self.config,
@@ -408,6 +500,11 @@ class SetupWizard(tk.Tk):
             update_check_minutes=self._to_int(
                 values["UPDATE_CHECK_MINUTES"], 60
             ),
+            deep_autostart=not cloud_model,
+            deep_ai_url=values["DEEP_AI_URL"],
+            deep_ai_key=values["DEEP_AI_KEY"],
+            deep_model_name=values["DEEP_MODEL_NAME"],
+            deep_model_hint=values["DEEP_MODEL_HINT"],
         )
         self._load_values()
         self._log(f"Сохранено: {profile.company}, {profile.city}")
@@ -540,6 +637,33 @@ class SetupWizard(tk.Tk):
             return status.message
 
         self._background("Проверка обновлений…", check)
+
+    def _check_model(self) -> None:
+        cloud = self.model_mode.get() == "cloud"
+        url = (self.cloud_url if cloud else self.local_url).get().strip()
+        if not url:
+            messagebox.showwarning("Модель", "Укажите URL endpoint.")
+            return
+        key = self.cloud_key.get().strip() if cloud else ""
+        name = self.cloud_model.get().strip() if cloud else ""
+
+        def check() -> str:
+            from .ai.llamacpp import LlamaCppClient
+
+            temp = replace(
+                self.config,
+                llamacpp_url=url,
+                llamacpp_model_path="",
+                llamacpp_api_key=key,
+                llamacpp_model_name=name,
+            )
+            try:
+                models = LlamaCppClient(temp).list_models()
+            except Exception as exc:  # noqa: BLE001 - show the reason to the operator
+                return f"Endpoint недоступен: {exc}"
+            return "Модели: " + (", ".join(models[:5]) or "сервер не вернул моделей")
+
+        self._background("Проверка модели…", check)
 
     def _run_doctor(self) -> None:
         def report() -> str:

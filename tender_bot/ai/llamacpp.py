@@ -113,6 +113,9 @@ class LlamaCppClient:
         self.model = config.llamacpp_model_path
         self.session = requests.Session()
         self.session.headers.update({"Content-Type": "application/json"})
+        api_key = str(getattr(config, "llamacpp_api_key", "") or "").strip()
+        if api_key:
+            self.session.headers["Authorization"] = f"Bearer {api_key}"
 
     def list_models(self) -> list[str]:
         try:
@@ -152,7 +155,11 @@ class LlamaCppClient:
         max_tokens: int | None = None,
     ) -> dict:
         payload: dict = {
-            "model": self.model or "local",
+            "model": (
+                str(getattr(self.config, "llamacpp_model_name", "") or "").strip()
+                or self.model
+                or "local"
+            ),
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

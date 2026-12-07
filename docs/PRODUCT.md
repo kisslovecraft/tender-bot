@@ -32,7 +32,7 @@ Telegram один HTML-дайджест:
 - Windows 10/11 (Python 3.10+ и Visual C++ Redistributable установщик
   поставит сам, если их нет);
 - 16 ГБ RAM для шлюза; для глубокого разбора — GPU с 8+ ГБ VRAM или 32 ГБ
-  RAM (Qwen ~17 ГБ);
+  RAM (Qwen ~17 ГБ), либо облачный OpenAI-совместимый endpoint, если GPU нет;
 - `llama-server` из llama.cpp (Windows-сборка) и две GGUF-модели;
 - Telegram-бот и группа с темами (или один чат — темы можно отключить).
 
@@ -154,6 +154,7 @@ install_all.bat /models:full /llama:yes /client:yes /tasks:yes
 
 - **Компания** — название, город, район, область, ОКРБ, рабочая зона, профиль;
 - **Telegram** — токен, чат, темы, проверка токена и тестовое сообщение;
+- **Модель** — локальная или облачный endpoint, URL, ключ, имя модели, проверка;
 - **Лицензия** — статус, ID компьютера, установка ключа;
 - **Поиск цен** — ключи Serper / SerpApi / Яндекс и проверка;
 - **Обновления** — `UPDATE_URL` и проверка версии;
@@ -198,6 +199,7 @@ install_all.bat /models:full /llama:yes /client:yes /tasks:yes
   `config.env` с токенами, поэтому хранить архив нужно в защищённом месте.
 - Логи: `logs/tender_bot.log`, `logs/worker.log`, `logs/qwen_deep.log`.
 - Если дайджест не пришёл: `check.bat`, затем `doctor.bat`.
+- Полный разбор частых случаев и шаблоны ответов — `docs/SUPPORT.md`.
 
 ## Что настраивается под клиента
 
