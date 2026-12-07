@@ -51,6 +51,10 @@ SKIP_FILES = {
 }
 
 
+def _skip_dir(part: str) -> bool:
+    return part in SKIP_DIRS or part.startswith("dist")
+
+
 def stage(root: Path, target: Path) -> list[str]:
     target = target.resolve()
     if target.exists():
@@ -60,7 +64,7 @@ def stage(root: Path, target: Path) -> list[str]:
         if not path.is_file():
             continue
         relative = path.relative_to(root)
-        if any(part in SKIP_DIRS for part in relative.parts):
+        if any(_skip_dir(part) for part in relative.parts):
             continue
         posix = relative.as_posix()
         if posix in SKIP_FILES or path.name.startswith("config.env."):

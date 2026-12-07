@@ -60,6 +60,10 @@ SKIP_FILES = {
 }
 
 
+def _skip_dir(part: str) -> bool:
+    return part in SKIP_DIRS or part.startswith("dist")
+
+
 def build_archive(root: Path, target: Path) -> list[str]:
     included: list[str] = []
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -67,7 +71,7 @@ def build_archive(root: Path, target: Path) -> list[str]:
             if not path.is_file():
                 continue
             relative = path.relative_to(root).as_posix()
-            if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+            if any(_skip_dir(part) for part in path.relative_to(root).parts):
                 continue
             if relative in SKIP_FILES or path.name.startswith("config.env."):
                 continue
