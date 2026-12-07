@@ -135,6 +135,7 @@
 | `python run.py --gui` | То же из командной строки. |
 | `python tools/make_update.py --version V --notes "..."` | Собрать архив и подписанный `version.json`. |
 | `install_all.bat` | Установка в один проход: Python, зависимости, диагностика, llama.cpp, модели, профиль, задачи, проверка. |
+| `build_installer.bat` | Собрать `dist\TenderBotSetup-<версия>.exe` (нужен Inno Setup 6). |
 | `install_v2_tasks.bat` | Создать задачи v2: `TenderBotCollect` (каждые 4 ч), `TenderBotReview` (ежедневно 04:20) и `TenderBotDigestLive` (каждые 30 минут), скрыто. |
 | `install_models.bat` | Скачать GGUF-модели Gemma и Qwen в `data/models` и показать путь для `LLAMACPP_MODEL_PATH`. |
 | `install_llama.bat` | Скачать официальную Windows-сборку `llama-server` (CPU/Vulkan/CUDA) в `bin/llama` и прописать путь в `config.env`. |

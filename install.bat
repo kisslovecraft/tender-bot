@@ -79,6 +79,10 @@ if not exist config.env (
 ) else (
     echo config.env already exists, not overwriting.
 )
+if not exist criteria.txt if exist criteria.example.txt (
+    copy /Y criteria.example.txt criteria.txt >nul
+    echo Created criteria.txt from criteria.example.txt.
+)
 
 echo.
 echo ============================================================
