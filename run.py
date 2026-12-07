@@ -149,6 +149,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="открыть графический мастер настройки",
     )
     parser.add_argument(
+        "--control-check",
+        action="store_true",
+        help="проверить подписанный список приостановки",
+    )
+    parser.add_argument(
         "--license",
         action="store_true",
         help="показать статус лицензии и ID компьютера",
@@ -1617,6 +1622,26 @@ def _run_deep(config: Config, args: argparse.Namespace) -> int:
         ai_lock.release()
 
 
+def _action_name(args: argparse.Namespace) -> str:
+    """Name the main action for the remote control gate."""
+    for name in (
+        "collect",
+        "review",
+        "digest",
+        "digest_live",
+        "deep",
+        "worker",
+        "worker_once",
+        "once",
+        "daemon",
+    ):
+        if getattr(args, name, False):
+            return name
+    if getattr(args, "gate_sync", False):
+        return "gate_agent" if getattr(args, "gate_agent", False) else "gate_sync"
+    return "other"
+
+
 def _main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1652,6 +1677,7 @@ def _main(argv: list[str] | None = None) -> int:
             args.backup,
             args.demo_digest,
             args.gui,
+            args.control_check,
             args.license,
             args.license_install,
             args.update_check,
@@ -1687,6 +1713,21 @@ def _main(argv: list[str] | None = None) -> int:
     )
     log.info("tender_bot %s", __version__)
 
+    from tender_bot.control import gate_action
+
+    action = _action_name(args)
+    blocked, control_message = gate_action(config, action)
+    if blocked:
+        print(control_message)
+        log.warning("Действие %s заблокировано: %s", action, control_message)
+        return 4
+
+    if args.control_check:
+        from tender_bot.control import refresh_control, status_text
+
+        print(f"Список управления: {refresh_control(config)}")
+        print(status_text(config))
+        return 0
     if args.gui:
         from tender_bot.gui import run_gui
 
@@ -1725,9 +1766,12 @@ def _main(argv: list[str] | None = None) -> int:
         print(f"Откат выполнен из {path}. Перезапустите задачи.")
         return 0
     if args.license:
+        from tender_bot.control import status_text as control_text
         from tender_bot.licensing import status_text
 
         print(status_text(config))
+        print()
+        print(control_text(config))
         return 0
     if args.license_install:
         from tender_bot.licensing import LicenseError, install_license

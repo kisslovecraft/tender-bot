@@ -77,6 +77,7 @@ class DeepWorker:
         self._poll_thread: threading.Thread | None = None
         self._recovered = False
         self._license_warned = False
+        self._control_warned = False
 
     def _default_analyzer(self) -> DeepAnalyzer:
         return DeepAnalyzer(self.config, self.db, notifier=self.notifier)
@@ -137,6 +138,16 @@ class DeepWorker:
                 self._license_warned = True
             return False
         self._license_warned = False
+
+        from ..control import gate_action
+
+        blocked, control_message = gate_action(self.config, "worker")
+        if blocked:
+            if not self._control_warned:
+                log.warning("Воркер: %s", control_message)
+                self._control_warned = True
+            return False
+        self._control_warned = False
         row = self.db.next_deep_job()
         if row is None:
             return False

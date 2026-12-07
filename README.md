@@ -8,7 +8,9 @@
 `config/client.json`, правила — в `config/gate.json`. Мастер настройки:
 `python run.py --init-client`. Подробная инструкция для продажи и установки —
 `docs/PRODUCT.md`, план развития — `docs/ROADMAP.md`, цены — `docs/PRICING.md`,
-поддержка — `docs/SUPPORT.md`, выпуск обновлений — `docs/RELEASE.md`.
+поддержка — `docs/SUPPORT.md`, выпуск обновлений — `docs/RELEASE.md`,
+юридические документы — `docs/LEGAL.md` и `docs/CONTRACT.md`, приостановка —
+`docs/CONTROL.md`, демо — `docs/DEMO.md`.
 
 ---
 
@@ -127,6 +129,8 @@
 | `python run.py --demo-digest` | Демонстрационный дайджест на вымышленных тендерах в `reports/demo/`. |
 | `python run.py --license` | Статус лицензии, ID компьютера и остаток пробного периода. |
 | `python run.py --license-install license.key` | Установить файл лицензии, выданный продавцом. |
+| `python run.py --control-check` | Проверить подписанный список приостановки. |
+| `python tools/make_control.py --mode suspended ...` | Приостановить лицензию/компьютер (продавец). |
 | `python run.py --update-check [--update-url URL]` | Проверить подписанный манифест обновлений. |
 | `python run.py --update [--update-url URL]` | Скачать, проверить SHA-256 и применить обновление. |
 | `python run.py --update-rollback` | Откатить исходники к бэкапу перед последним обновлением. |
@@ -479,6 +483,7 @@ python run.py --deep --deep-id auc0003824777 --deep-force-docs
 | `LICENSE_PATH` | `config/license.key` | Где лежит установленный файл лицензии. |
 | `UPDATE_URL` | — | Адрес подписанного `version.json` на хостинге продавца. |
 | `UPDATE_CHECK_MINUTES` | `60` | Как часто `--update-auto` проверяет обновление перед задачами. |
+| `CONTROL_URL` | — | Подписанный `control.json`; пусто — берётся рядом с `version.json`. |
 | `DEEP_AI_KEY` | — | Bearer-ключ облачного endpoint глубокого разбора. |
 | `DEEP_MODEL_NAME` | — | Имя модели в облаке (например, `qwen-max`). |
 | `LLAMACPP_API_KEY` | — | Ключ основного OpenAI-совместимого endpoint. |
@@ -628,6 +633,24 @@ URL — корень сервера без `/v1`: клиент сам добав
 `LLAMACPP_MODEL_NAME`). Мастер настройки делает это на вкладке «Модель»:
 выберите «Облачный endpoint», введите URL, ключ и имя модели, нажмите
 «Проверить endpoint».
+
+## Приостановка лицензии
+
+Продавец может временно остановить лицензию или конкретный компьютер, если
+клиент нарушает договор (неоплата, передача третьим лицам). Это подписанный
+`control.json` рядом с `version.json`:
+
+```bat
+python tools/make_control.py --mode suspended ^
+  --suspend-license TB-2026-ABC123 ^
+  --message "Не оплачен счёт №12"
+```
+
+Режимы: `active`, `read_only` (без глубокого разбора), `suspended` (только
+диагностика, бэкап и обновления). Клиент проверяет список перед задачами,
+кэширует его и ничего не отправляет на сервер. Если хостинг недоступен,
+действует последний список в течение `grace_days`, затем работа продолжается.
+Данные и резервные копии не удаляются. Подробнее — `docs/CONTROL.md`.
 
 ## Обновления
 

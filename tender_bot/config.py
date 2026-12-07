@@ -207,6 +207,8 @@ class Config:
     # Signed source updates: URL of version.json on the seller's hosting.
     update_url: str = ""
     update_check_minutes: int = 60
+    # Signed control list (suspension). Empty = derive from UPDATE_URL.
+    control_url: str = ""
     # Offline license: enforce = trial/deep-review gating, off = seller machine.
     license_mode: str = "enforce"
     license_path: Path = field(
@@ -396,6 +398,7 @@ class Config:
             ),
             update_url=os.getenv("UPDATE_URL", "").strip(),
             update_check_minutes=_int(os.getenv("UPDATE_CHECK_MINUTES"), 60),
+            control_url=os.getenv("CONTROL_URL", "").strip(),
             license_mode=(
                 os.getenv("LICENSE_MODE", "enforce").strip().lower() or "enforce"
             ),

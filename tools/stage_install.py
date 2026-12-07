@@ -44,6 +44,7 @@ SKIP_FILES = {
     "license_private.pem",
     "pytest.ini",
     "requirements-dev.txt",
+    "tools/make_control.py",
     "tools/make_license.py",
     "tools/make_update.py",
     "vm_license.key",

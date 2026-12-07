@@ -405,8 +405,11 @@ def auto_update(config) -> str:
     """
     from .lock import SingleInstanceLock
 
+    from .control import control_url, refresh_control
+
     url = str(getattr(config, "update_url", "") or "").strip()
-    if not url:
+    has_control = bool(control_url(config))
+    if not url and not has_control:
         return "disabled"
     state = _read_state(config)
     try:
@@ -421,6 +424,13 @@ def auto_update(config) -> str:
                 return "cooldown"
         except ValueError:
             pass
+
+    control_message = ""
+    if has_control:
+        control_message = refresh_control(config)
+        log.info("Список управления: %s", control_message)
+    if not url:
+        return f"control {control_message}".strip()
 
     root = Path(getattr(config, "root", Path.cwd()))
     data_dir = Path(getattr(config, "data_dir", root / "data"))
