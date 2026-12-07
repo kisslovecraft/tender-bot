@@ -238,6 +238,19 @@ def test_auto_update_swallows_errors(tmp_path, monkeypatch):
     assert auto_update(config).startswith("error: ")
 
 
+
+def test_auto_update_skips_while_a_job_is_running(tmp_path):
+    from tender_bot.lock import SingleInstanceLock
+
+    config = _auto_config(tmp_path)
+    (tmp_path / "data").mkdir()
+    lock = SingleInstanceLock(tmp_path / "data" / "ai.lock")
+    assert lock.acquire()
+    try:
+        assert auto_update(config) == "busy"
+    finally:
+        lock.release()
+
 def test_make_update_builds_signed_manifest_without_secrets(tmp_path):
     root = tmp_path / "project"
     root.mkdir()

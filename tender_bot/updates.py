@@ -423,9 +423,16 @@ def auto_update(config) -> str:
             pass
 
     root = Path(getattr(config, "root", Path.cwd()))
-    lock = SingleInstanceLock(
-        Path(getattr(config, "data_dir", root / "data")) / "update.lock"
-    )
+    data_dir = Path(getattr(config, "data_dir", root / "data"))
+    # Never swap files while a collect or a deep review is running: a mixed
+    # tree inside one job is worse than one more cycle on the old version.
+    for name in ("ai.lock", "deep.lock", "bot.lock"):
+        probe = SingleInstanceLock(data_dir / name)
+        if not probe.acquire():
+            return "busy"
+        probe.release()
+
+    lock = SingleInstanceLock(data_dir / "update.lock")
     if not lock.acquire():
         return "locked"
     try:

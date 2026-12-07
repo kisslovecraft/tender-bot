@@ -8,7 +8,7 @@
 `config/client.json`, правила — в `config/gate.json`. Мастер настройки:
 `python run.py --init-client`. Подробная инструкция для продажи и установки —
 `docs/PRODUCT.md`, план развития — `docs/ROADMAP.md`, цены — `docs/PRICING.md`,
-поддержка — `docs/SUPPORT.md`.
+поддержка — `docs/SUPPORT.md`, выпуск обновлений — `docs/RELEASE.md`.
 
 ---
 
