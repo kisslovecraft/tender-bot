@@ -373,6 +373,96 @@ def check_for_update(config, url: str | None = None) -> UpdateStatus:
     return UpdateStatus(current=current, manifest=manifest, newer=newer, message=message)
 
 
+def _state_path(config) -> Path:
+    root = Path(getattr(config, "root", Path.cwd()))
+    return Path(getattr(config, "data_dir", root / "data")) / "update_state.json"
+
+
+def _read_state(config) -> dict:
+    try:
+        data = json.loads(_state_path(config).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_state(config, state: dict) -> None:
+    path = _state_path(config)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError as exc:
+        log.warning("Не удалось сохранить состояние обновлений: %s", exc)
+
+
+def auto_update(config) -> str:
+    """Best-effort update before a scheduled run; never raises and never blocks.
+
+    Returns a short status for the log: ``disabled``, ``cooldown``, ``locked``,
+    ``up-to-date``, ``updated X->Y`` or ``error: ...``.
+    """
+    from .lock import SingleInstanceLock
+
+    url = str(getattr(config, "update_url", "") or "").strip()
+    if not url:
+        return "disabled"
+    state = _read_state(config)
+    try:
+        minutes = max(1, int(getattr(config, "update_check_minutes", 60)))
+    except (TypeError, ValueError):
+        minutes = 60
+    last = str(state.get("last_check") or "")
+    if last:
+        try:
+            age = datetime.now() - datetime.fromisoformat(last)
+            if age.total_seconds() < minutes * 60:
+                return "cooldown"
+        except ValueError:
+            pass
+
+    root = Path(getattr(config, "root", Path.cwd()))
+    lock = SingleInstanceLock(
+        Path(getattr(config, "data_dir", root / "data")) / "update.lock"
+    )
+    if not lock.acquire():
+        return "locked"
+    try:
+        status = check_for_update(config, url)
+        if not status.newer:
+            state.update(
+                last_check=datetime.now().isoformat(timespec="seconds"),
+                last_result="up-to-date",
+                last_version=status.manifest.version,
+            )
+            _write_state(config, state)
+            return "up-to-date"
+        updates_dir = root / "updates"
+        archive = updates_dir / f"tenderbot-{status.manifest.version}.zip"
+        UpdateClient().download(status.manifest, archive)
+        result = apply_update(config, archive, status.manifest)
+        message = f"updated {result.from_version}->{result.to_version}"
+        state.update(
+            last_check=datetime.now().isoformat(timespec="seconds"),
+            last_result=message,
+            last_version=result.to_version,
+        )
+        _write_state(config, state)
+        log.info("Автообновление: %s", message)
+        return message
+    except Exception as exc:  # noqa: BLE001 - a failed check must not stop work
+        log.warning("Автообновление не удалось: %s", exc)
+        state.update(
+            last_check=datetime.now().isoformat(timespec="seconds"),
+            last_result=f"error: {exc}",
+        )
+        _write_state(config, state)
+        return f"error: {exc}"
+    finally:
+        lock.release()
+
+
 def run_update(
     config, url: str | None = None, *, apply: bool = False
 ) -> tuple[UpdateStatus, ApplyResult | None]:

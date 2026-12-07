@@ -9,6 +9,9 @@ if exist ".venv\Scripts\python.exe" set "PYTHON=.venv\Scripts\python.exe"
 if not exist "logs" mkdir "logs"
 echo [%date% %time%] --- review start --- >> "logs\task_review.log"
 
+echo [%date% %time%] auto-update >> "logs\task_review.log"
+"%PYTHON%" run.py --update-auto >> "logs\task_review.log" 2>&1
+
 echo [%date% %time%] gate-sync >> "logs\task_review.log"
 "%PYTHON%" run.py --gate-sync --gate-agent >> "logs\task_review.log" 2>&1
 

@@ -128,6 +128,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="скачать, проверить и применить обновление",
     )
     parser.add_argument(
+        "--update-auto",
+        action="store_true",
+        help="тихая проверка обновления перед запуском задачи (никогда не падает)",
+    )
+    parser.add_argument(
         "--update-url",
         metavar="URL",
         default=None,
@@ -137,6 +142,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--update-rollback",
         action="store_true",
         help="откатить исходники к последнему бэкапу перед обновлением",
+    )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="открыть графический мастер настройки",
     )
     parser.add_argument(
         "--license",
@@ -1641,10 +1651,12 @@ def _main(argv: list[str] | None = None) -> int:
             args.doctor,
             args.backup,
             args.demo_digest,
+            args.gui,
             args.license,
             args.license_install,
             args.update_check,
             args.update,
+            args.update_auto,
             args.update_rollback,
             args.digest,
             args.digest_live,
@@ -1675,6 +1687,15 @@ def _main(argv: list[str] | None = None) -> int:
     )
     log.info("tender_bot %s", __version__)
 
+    if args.gui:
+        from tender_bot.gui import run_gui
+
+        return run_gui(config)
+    if args.update_auto:
+        from tender_bot.updates import auto_update
+
+        log.info("Автообновление: %s", auto_update(config))
+        return 0
     if args.update_check or args.update:
         from tender_bot.updates import UpdateError, run_update
 

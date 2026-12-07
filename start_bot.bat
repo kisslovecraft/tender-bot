@@ -9,6 +9,7 @@ if exist ".venv\Scripts\python.exe" set "PYTHON=.venv\Scripts\python.exe"
 title tender_bot - daemon
 echo Bot started in scheduler mode. Press Ctrl+C to stop.
 echo.
+"%PYTHON%" run.py --update-auto
 "%PYTHON%" run.py --daemon %*
 set "RC=%ERRORLEVEL%"
 echo.

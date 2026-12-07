@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,10 +11,14 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from tender_bot import updates
 from tender_bot.updates import (
+    ApplyResult,
     UpdateError,
     UpdateManifest,
+    UpdateStatus,
     apply_update,
+    auto_update,
     is_newer,
     rollback,
     sign_manifest,
@@ -165,6 +170,72 @@ def test_rollback_restores_previous_source(tmp_path):
 
     assert used.exists()
     assert (root / "run.py").read_text(encoding="utf-8") == "old run"
+
+
+def _auto_config(tmp_path: Path) -> SimpleNamespace:
+    return SimpleNamespace(
+        root=tmp_path,
+        data_dir=tmp_path / "data",
+        update_url="http://example.test/version.json",
+        update_check_minutes=60,
+    )
+
+
+def test_auto_update_disabled_without_url(tmp_path):
+    config = _auto_config(tmp_path)
+    config.update_url = ""
+
+    assert auto_update(config) == "disabled"
+
+
+def test_auto_update_respects_cooldown(tmp_path):
+    config = _auto_config(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "update_state.json").write_text(
+        json.dumps({"last_check": datetime.now().isoformat()}),
+        encoding="utf-8",
+    )
+
+    assert auto_update(config) == "cooldown"
+
+
+def test_auto_update_applies_new_version(tmp_path, monkeypatch):
+    config = _auto_config(tmp_path)
+    manifest = UpdateManifest(version="1.2.1", url="x.zip", sha256="a" * 64)
+    monkeypatch.setattr(
+        updates,
+        "check_for_update",
+        lambda config, url=None: UpdateStatus(
+            current="1.2.0", manifest=manifest, newer=True, message="new"
+        ),
+    )
+    monkeypatch.setattr(
+        updates.UpdateClient, "download", lambda self, manifest, target: target
+    )
+    monkeypatch.setattr(
+        updates,
+        "apply_update",
+        lambda config, archive, manifest=None: ApplyResult(
+            from_version="1.2.0", to_version="1.2.1"
+        ),
+    )
+
+    assert auto_update(config) == "updated 1.2.0->1.2.1"
+    state = json.loads(
+        (tmp_path / "data" / "update_state.json").read_text(encoding="utf-8")
+    )
+    assert state["last_result"] == "updated 1.2.0->1.2.1"
+
+
+def test_auto_update_swallows_errors(tmp_path, monkeypatch):
+    config = _auto_config(tmp_path)
+
+    def broken(config, url=None):
+        raise UpdateError("hosting is down")
+
+    monkeypatch.setattr(updates, "check_for_update", broken)
+
+    assert auto_update(config).startswith("error: ")
 
 
 def test_make_update_builds_signed_manifest_without_secrets(tmp_path):

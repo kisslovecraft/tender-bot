@@ -200,6 +200,7 @@ class Config:
     # yc.search-api.execute key scope.
     # Signed source updates: URL of version.json on the seller's hosting.
     update_url: str = ""
+    update_check_minutes: int = 60
     # Offline license: enforce = trial/deep-review gating, off = seller machine.
     license_mode: str = "enforce"
     license_path: Path = field(
@@ -384,6 +385,7 @@ class Config:
                 os.getenv("DEEP_PRICE_LLM_ESTIMATE"), True
             ),
             update_url=os.getenv("UPDATE_URL", "").strip(),
+            update_check_minutes=_int(os.getenv("UPDATE_CHECK_MINUTES"), 60),
             license_mode=(
                 os.getenv("LICENSE_MODE", "enforce").strip().lower() or "enforce"
             ),

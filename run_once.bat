@@ -6,6 +6,7 @@ set "PYTHONIOENCODING=utf-8"
 set "PYTHON=python"
 if exist ".venv\Scripts\python.exe" set "PYTHON=.venv\Scripts\python.exe"
 
+"%PYTHON%" run.py --update-auto
 "%PYTHON%" run.py --once %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
