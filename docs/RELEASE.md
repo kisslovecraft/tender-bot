@@ -23,6 +23,13 @@ python tools/make_update.py --version X.Y.Z --notes "что изменилось
 - `dist\tenderbot-X.Y.Z.zip` — архив обновления;
 - `dist\version.json` — подписанный манифест.
 
+Если ещё не публиковали список управления, создайте нейтральный (режим
+`active`) рядом с манифестом:
+
+```bat
+python tools/make_control.py --mode active --out dist\control.json
+```
+
 Проверка манифеста:
 
 ```bat
@@ -35,8 +42,8 @@ python tools/make_update.py --inspect dist\version.json
 
 ## 3. Публикация
 
-1. Загрузить `version.json` и `tenderbot-X.Y.Z.zip` в одну папку на хостинге
-   (например, `https://example.by/tenderbot/`).
+1. Загрузить `version.json`, `tenderbot-X.Y.Z.zip` и `control.json` в одну папку
+   на хостинге (например, `https://example.by/tenderbot/`).
 2. Убедиться, что `version.json` открывается по HTTPS и внутри `url` —
    относительное имя архива или полный URL.
 3. У клиентов в `config.env`:
@@ -44,7 +51,10 @@ python tools/make_update.py --inspect dist\version.json
    ```ini
    UPDATE_URL=https://example.by/tenderbot/version.json
    UPDATE_CHECK_MINUTES=60
+   # необязательно: CONTROL_URL=https://example.by/tenderbot/control.json
    ```
+
+   Если `CONTROL_URL` пуст, клиент ищет `control.json` рядом с `version.json`.
 
 ## 4. Проверка на копии
 
@@ -55,6 +65,7 @@ python run.py --update-check
 update.bat
 python run.py --version
 python run.py --license
+python run.py --control-check
 ```
 
 Убедиться, что версия новая, лицензия и база на месте. Откат:
@@ -66,6 +77,8 @@ python run.py --update-rollback
 ## 5. После публикации
 
 - клиенты обновятся сами перед следующей задачей (сбор, разбор, дайджест);
+- изменения `control.json` подхватываются перед следующей задачей; если файл
+  недоступен дольше `grace_days`, клиент продолжает работу (fail-open);
 - если обновление сломало сбор, вернуть прошлый `version.json` с прошлой
   версией — клиенты увидят «обновлений нет» и останутся на рабочей версии;
 - старые версии установщика не удалять: они нужны для отката вручную.
