@@ -180,7 +180,7 @@ class Config:
     deep_max_prompt_tokens: int = 9000
     deep_distill: bool = True
     deep_ttl_days: int = 7
-    deep_timeout: float = 900.0
+    deep_timeout: float = 3600.0
     deep_num_predict: int = 4000
     deep_alert_thread_id: int = 0
     deep_vision: bool = True
@@ -365,7 +365,11 @@ class Config:
             deep_max_prompt_tokens=_int(os.getenv("DEEP_MAX_PROMPT_TOKENS"), 9000),
             deep_distill=_bool(os.getenv("DEEP_DISTILL"), True),
             deep_ttl_days=_int(os.getenv("DEEP_TTL_DAYS"), 7),
-            deep_timeout=_float(os.getenv("DEEP_TIMEOUT_SECONDS"), 900.0),
+            # ``DEEP_TIMEOUT`` is the old, silently ignored spelling; keep it as a
+        # fallback so an existing config.env does not lose its timeout.
+        deep_timeout=_float(
+            os.getenv("DEEP_TIMEOUT_SECONDS") or os.getenv("DEEP_TIMEOUT"), 3600.0
+        ),
             deep_num_predict=_int(os.getenv("DEEP_NUM_PREDICT"), 4000),
             deep_alert_thread_id=_int(
                 os.getenv("DEEP_ALERT_THREAD_ID"),

@@ -66,6 +66,7 @@ Windows-first Python 3.12 bot: collects tenders from goszakupki.by/icetrade.by, 
 - v2 state: `review_queue`, `price_web_cache`, `search_cache`, `scope_cache`, `tender_proposals` (one row per source/tender/lot: participants, min/max/winner price, `winner_reg`/`winner_name`, bids JSON); `bot_state` holds `telegram_update_offset`, digest hashes, `digest_v2_last_at`. `tender_outcomes` is a SQL view (asked vs closed price + participants/bids); export with `--export-outcomes [PATH]` (JSONL or `.csv`). `gate_state='check'` rows are never queued; the digest lists them in «География не определена».
 - JSON can be truncated by `max_tokens`; `LlamaCppClient` repairs cut JSON. Raise `DEEP_NUM_PREDICT` rather than lowering item counts (default 4000).
 - Prompt text is budgeted in **tokens** (`DEEP_MAX_PROMPT_TOKENS`, 9k; window 16k in `DEFAULT_DEEP_LLAMA_ARGS`, 32k on the production box, answer up to 4k). `DEEP_MAX_TOTAL_CHARS` (600k) is the extraction ceiling, `DEEP_MAX_CHARS_PER_DOC` (60k) caps one file; remaining files still get a 2 000-char head. `prompts._smart_truncate` keeps the head plus numeric table rows.
+- The request timeout is `DEEP_TIMEOUT_SECONDS`; a bare `DEEP_TIMEOUT` is silently ignored (the old docs used that name, which cost a 12-hour run). `DEEP_TIMEOUT` still works as a fallback in `config.py`.
 
 ## Windows / scheduled tasks
 

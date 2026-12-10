@@ -77,7 +77,7 @@ DEEP_AI_URL=http://127.0.0.1:8081
 DEEP_AUTOSTART=true
 DEEP_LLAMA_EXECUTABLE=C:\models\llama-b13023-cuda13\llama-server.exe
 DEEP_LLAMA_ARGS=-m C:\models\Qwen4-35B-A3B\UD-IQ4_XS\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -ngl 999 -ncmoe 34 --moe-cache-mib 2048 -t 6 -fa on -c 32768 --cache-type-k q8_0 --cache-type-v q8_0 --spec-type draft-mtp --spec-draft-model C:\models\Qwen4-35B-A3B\MTP\mtp-Qwen4-35B-A3B-Q8_0.gguf --spec-draft-n-max 2
-DEEP_TIMEOUT=2400
+DEEP_TIMEOUT_SECONDS=3600
 ```
 
 Текущая рабочая установка уже переключена на Qwen4. Резервная копия
