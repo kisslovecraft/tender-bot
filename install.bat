@@ -89,10 +89,10 @@ echo ============================================================
 echo  Installation complete.
 echo.
 echo  Next steps:
-echo   1. Set LLAMACPP_EXECUTABLE and LLAMACPP_MODEL_PATH in config.env.
-echo   2. Download the GGUF model (gemma-4-E4B-it-Q4_0) if needed.
-echo   3. Review other settings in config.env.
-echo   4. Run check.bat
-echo   5. Run one cycle: run_once.bat --no-telegram
+echo   1. Set DEEP_AI_URL, DEEP_AI_KEY and DEEP_MODEL_NAME in config.env.
+echo   2. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+echo   3. Run check.bat
+echo   4. Run one cycle: run_once.bat --no-telegram
+echo   5. Local model add-on (separately sold): local_model\install.bat
 echo ============================================================
 if not defined TENDERBOT_NO_PAUSE pause

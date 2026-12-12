@@ -19,10 +19,12 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class QwenLifecycle:
-    """Start the deep-analysis Qwen server for one job and stop it afterwards.
+    """Ensure the deep-analysis endpoint is ready for one job.
 
-    The worker only stops a process it started itself. A server that was
-    already running (for example, launched by the user) is left untouched.
+    Cloud mode only checks the remote endpoint and never starts anything.
+    In local mode this starts the Qwen server and stops it afterwards, but
+    only the process it started itself; an already running server is left
+    untouched.
     """
 
     def __init__(
@@ -33,7 +35,8 @@ class QwenLifecycle:
         allow_autostart: bool = True,
     ):
         self.config = config
-        self.url = (url or config.deep_ai_url or config.llamacpp_url).rstrip("/")
+        fallback = "" if config.effective_model_mode == "cloud" else config.llamacpp_url
+        self.url = (url or config.deep_ai_url or fallback).rstrip("/")
         self.allow_autostart = allow_autostart
         self._process: subprocess.Popen[bytes] | None = None
 
@@ -49,8 +52,17 @@ class QwenLifecycle:
 
     def available(self) -> bool:
         """Return True when the endpoint answers like an OpenAI model list."""
+        if not self.url:
+            return False
+        key = (
+            getattr(self.config, "deep_ai_key", "")
+            or getattr(self.config, "llamacpp_api_key", "")
+        ).strip()
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
-            response = requests.get(self.url + "/v1/models", timeout=3)
+            response = requests.get(
+                self.url + "/v1/models", timeout=5, headers=headers
+            )
             if response.status_code != 200:
                 return False
             data = response.json()
@@ -60,23 +72,39 @@ class QwenLifecycle:
 
     def ensure_running(self) -> bool:
         """Ensure the server is up; return True if this object started it."""
+        if not self.url:
+            raise LocalAIError(
+                "DEEP_AI_URL не задан: укажите облачный OpenAI-совместимый "
+                "endpoint или включите локальный модуль "
+                "(local_model\\install.bat)."
+            )
         if self.available():
-            log.info("Qwen уже запущен по адресу %s, не останавливаю его", self.url)
+            log.info(
+                "Модель уже доступна по адресу %s, не останавливаю её", self.url
+            )
             return False
+        if not self._is_local():
+            raise LocalAIError(
+                f"Облачная модель недоступна по адресу {self.url}. "
+                "Проверьте DEEP_AI_URL, DEEP_AI_KEY и DEEP_MODEL_NAME. "
+                "Локальный сервер по внешнему адресу не запускается."
+            )
+        if self.config.effective_model_mode == "cloud":
+            raise LocalAIError(
+                "MODEL_MODE=cloud: локальная модель отключена. "
+                "Укажите облачный DEEP_AI_URL или включите локальный модуль "
+                "командой local_model\\install.bat."
+            )
         if not self.allow_autostart or not self.config.deep_autostart:
             raise LocalAIError(
                 f"Qwen не запущен по адресу {self.url}. "
-                "Запустите llama-server вручную или включите DEEP_AUTOSTART=true."
+                "Запустите llama-server вручную или включите DEEP_AUTOSTART=true "
+                "и MODEL_MODE=local."
             )
         if not self.config.deep_ai_url:
             raise LocalAIError(
                 "DEEP_AI_URL не задан: воркер не знает, на каком порту "
                 "запускать Qwen. Укажите, например, http://127.0.0.1:8081."
-            )
-        if not self._is_local():
-            raise LocalAIError(
-                f"Qwen недоступен по внешнему адресу {self.url}; "
-                "автозапуск возможен только для локального сервера."
             )
         self._start()
         return True

@@ -3,7 +3,7 @@
 
 #define AppName "TenderBot"
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.6.0"
 #endif
 #define AppPublisher "ALDEN-KORP"
 #define AppURL "https://github.com/kisslovecraft/tender-bot"
@@ -49,7 +49,7 @@ Name: "{group}\Удалить TenderBot"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\TenderBot"; Filename: "{app}\setup_gui.bat"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\install_all.bat"; Description: "Установить Python, llama.cpp, модели и задачи"; Flags: postinstall shellexec skipifsilent
+Filename: "{app}\install_all.bat"; Description: "Установить Python, зависимости, задачи (облачный режим)"; Flags: postinstall shellexec skipifsilent
 Filename: "{app}\setup_gui.bat"; Description: "Открыть мастер настройки"; Flags: postinstall nowait shellexec skipifsilent unchecked
 
 [UninstallDelete]

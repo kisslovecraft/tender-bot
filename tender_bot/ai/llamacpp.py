@@ -118,6 +118,12 @@ class LlamaCppClient:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
 
     def list_models(self) -> list[str]:
+        if not self.base_url:
+            raise LlamaCppError(
+                "URL модели не задан. В облаке укажите DEEP_AI_URL (он же "
+                "используется для шлюза), в локальном модуле — LLAMACPP_URL. "
+                "Подробнее: run.py --check."
+            )
         try:
             response = self.session.get(self.base_url + "/v1/models", timeout=15)
             response.raise_for_status()
@@ -396,10 +402,15 @@ class LlamaCppLifecycle:
             log.debug("llama-server уже запущен, бот его не останавливает")
             return False
         if not self.config.llamacpp_autostart:
-            log.info(
-                "llama-server не запущен, LLAMACPP_AUTOSTART=false — "
-                "ждём внешний запуск"
-            )
+            if self.config.effective_model_mode == "cloud":
+                log.info(
+                    "Локальный llama-server не запускается: MODEL_MODE=cloud"
+                )
+            else:
+                log.info(
+                    "llama-server не запущен, LLAMACPP_AUTOSTART=false — "
+                    "ждём внешний запуск"
+                )
             return False
         if not self._is_local_url():
             log.info(

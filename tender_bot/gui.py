@@ -174,20 +174,20 @@ class SetupWizard(tk.Tk):
         frame.columnconfigure(1, weight=1)
         self.notebook.add(frame, text="Модель")
 
-        self.model_mode = tk.StringVar(value="local")
+        self.model_mode = tk.StringVar(value="cloud")
         modes = ttk.Frame(frame)
         modes.grid(row=0, column=0, columnspan=2, sticky="w", pady=4)
         ttk.Radiobutton(
             modes,
-            text="Локальная модель (Qwen/Gemma)",
-            value="local",
+            text="Облако (рекомендуется)",
+            value="cloud",
             variable=self.model_mode,
             command=self._toggle_model_fields,
         ).pack(side="left")
         ttk.Radiobutton(
             modes,
-            text="Облачный OpenAI-совместимый endpoint",
-            value="cloud",
+            text="Локальный модуль (отдельно)",
+            value="local",
             variable=self.model_mode,
             command=self._toggle_model_fields,
         ).pack(side="left", padx=12)
@@ -207,10 +207,11 @@ class SetupWizard(tk.Tk):
         ttk.Label(
             frame,
             text=(
-                "Локально: Qwen4 — качественно, Gemma — быстро. Модели ставит "
-                "install_models.bat. Облако нужно, если на компьютере нет 8+ ГБ "
-                "VRAM или 32 ГБ RAM: укажите URL и ключ, локальный сервер "
-                "запускаться не будет."
+                "Облако — основной режим: укажите URL, ключ и имя модели, "
+                "локальный сервер не запускается. Локальный модуль продаётся "
+                "отдельно и включается через local_model\\install.bat; ему нужно "
+                "8+ ГБ VRAM или 32 ГБ RAM. В локальном режиме данные не уходят "
+                "с компьютера."
             ),
             wraplength=640,
             foreground="#555",
@@ -371,15 +372,11 @@ class SetupWizard(tk.Tk):
         self.update_url.set(self.config.update_url)
         self.update_minutes.set(str(self.config.update_check_minutes))
 
-        current_url = (self.config.deep_ai_url or "http://127.0.0.1:8081").strip()
-        cloud = bool(self.config.deep_ai_key) or (
-            bool(current_url)
-            and "127.0.0.1" not in current_url
-            and "localhost" not in current_url
-        )
+        current_url = (self.config.deep_ai_url or "").strip()
+        cloud = self.config.effective_model_mode == "cloud"
         self.model_mode.set("cloud" if cloud else "local")
         self.local_url.set(
-            "http://127.0.0.1:8081" if cloud else current_url
+            "" if cloud else (current_url or "http://127.0.0.1:8081")
         )
         self.cloud_url.set(current_url if cloud else "")
         self.cloud_key.set(self.config.deep_ai_key)
@@ -456,7 +453,9 @@ class SetupWizard(tk.Tk):
 
         cloud_model = self.model_mode.get() == "cloud"
         cloud_url = self.cloud_url.get().strip()
-        if cloud_model and not cloud_url.startswith(("http://", "https://")):
+        if cloud_model and cloud_url and not cloud_url.startswith(
+            ("http://", "https://")
+        ):
             messagebox.showerror(
                 "Модель", "Укажите облачный URL, начиная с http:// или https://."
             )
@@ -464,6 +463,9 @@ class SetupWizard(tk.Tk):
         local_url = self.local_url.get().strip() or "http://127.0.0.1:8081"
         values.update(
             {
+                "MODEL_MODE": "cloud" if cloud_model else "local",
+                "LLAMACPP_AUTOSTART": "false" if cloud_model else "true",
+                "OLLAMA_AUTOSTART": "false" if cloud_model else "true",
                 "DEEP_AUTOSTART": "false" if cloud_model else "true",
                 "DEEP_AI_URL": cloud_url if cloud_model else local_url,
                 "DEEP_AI_KEY": self.cloud_key.get().strip() if cloud_model else "",
@@ -500,6 +502,9 @@ class SetupWizard(tk.Tk):
             update_check_minutes=self._to_int(
                 values["UPDATE_CHECK_MINUTES"], 60
             ),
+            model_mode=values["MODEL_MODE"],
+            llamacpp_autostart=not cloud_model,
+            ollama_autostart=not cloud_model,
             deep_autostart=not cloud_model,
             deep_ai_url=values["DEEP_AI_URL"],
             deep_ai_key=values["DEEP_AI_KEY"],

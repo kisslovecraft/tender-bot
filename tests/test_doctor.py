@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import zipfile
+from dataclasses import replace
 
 from tender_bot.doctor import build_report, mask_secrets, write_bundle
 
@@ -37,6 +38,26 @@ def test_report_warns_about_weak_machine(config, monkeypatch):
     assert "Лицензия" in text
     assert any("RAM" in problem for problem in report.problems)
     assert any("GGUF" in problem for problem in report.problems)
+
+
+def test_cloud_report_does_not_require_local_models(config, monkeypatch):
+    monkeypatch.setattr("tender_bot.doctor.total_ram_gb", lambda: 8.0)
+    monkeypatch.setattr("tender_bot.doctor.gpu_info", lambda: ("", 0.0))
+    monkeypatch.setattr("tender_bot.doctor._task_status", lambda name: "Ready")
+    cloud = replace(
+        config,
+        model_mode="cloud",
+        deep_autostart=False,
+        llamacpp_autostart=False,
+        deep_ai_url="https://cloud.example",
+    )
+
+    report = build_report(cloud)
+    text = report.text()
+
+    assert "Модель: облако" in text
+    assert "https://cloud.example" in text
+    assert not any("GGUF" in problem for problem in report.problems)
 
 
 def test_bundle_redacts_config_and_includes_logs(config):

@@ -7,6 +7,8 @@
 - [ ] изменения проверены: `python -m pytest`, `python -m ruff check .`;
 - [ ] версия поднята в `tender_bot/__init__.py` и `pyproject.toml`;
 - [ ] `docs/ROADMAP.md` и `README.md` отражают изменения;
+- [ ] проверено, что `install_all.bat` ставит облачный режим и не качает модели
+      без `/local-model`; локальный модуль — `local_model\install.bat`;
 - [ ] `git status` чистый, коммит и тег `vX.Y.Z` созданы;
 - [ ] `license_private.pem` на месте (без него не подписать лицензии и обновления).
 

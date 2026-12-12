@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -163,6 +164,10 @@ class Config:
     deep_dir: Path = field(default_factory=lambda: ROOT / "data" / "deep")
     deep_reports_dir: Path = field(default_factory=lambda: ROOT / "reports" / "deep")
     deep_prices_path: Path = field(default_factory=lambda: ROOT / "data" / "prices.json")
+    # Cloud is the default product. ``local`` enables the separately sold
+    # on-premise model add-on (see ``local_model/``); ``auto`` keeps old
+    # configs working by inferring the mode from the endpoint.
+    model_mode: str = "auto"
     deep_ai_url: str = ""
     deep_model_hint: str = "qwen"
     # Remote/cloud OpenAI-compatible endpoint for the deep model.
@@ -259,6 +264,38 @@ class Config:
         logs_dir = _path(os.getenv("LOGS_DIR"), ROOT / "logs")
         report_dir = _path(os.getenv("REPORT_DIR"), ROOT / "reports")
 
+        # New installs get MODEL_MODE=cloud from config.example.env. Missing
+        # MODEL_MODE means an old config: infer the mode so existing local
+        # installations keep working after an update.
+        model_mode = (
+            os.getenv("MODEL_MODE", "auto").strip().lower() or "auto"
+        )
+        cloud_model = model_mode == "cloud"
+
+        deep_ai_url = os.getenv("DEEP_AI_URL", "").strip().rstrip("/")
+        deep_ai_key = os.getenv("DEEP_AI_KEY", "").strip()
+        deep_model_name = os.getenv("DEEP_MODEL_NAME", "").strip()
+        deep_host = (urlsplit(deep_ai_url).hostname or "").lower()
+        remote_deep = bool(deep_ai_key) or deep_host not in {
+            "",
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }
+        default_hint = "" if (cloud_model or remote_deep) else "qwen"
+        # One cloud endpoint can serve both the gate and the deep review.
+        # Separate LLAMACPP_* values still win when the gate needs another model.
+        cloud_endpoint = cloud_model or remote_deep
+        llamacpp_url = os.getenv("LLAMACPP_URL", "").strip().rstrip("/")
+        if not llamacpp_url:
+            llamacpp_url = deep_ai_url if cloud_endpoint else "http://127.0.0.1:8080"
+        llamacpp_api_key = os.getenv("LLAMACPP_API_KEY", "").strip() or (
+            deep_ai_key if cloud_endpoint else ""
+        )
+        llamacpp_model_name = os.getenv("LLAMACPP_MODEL_NAME", "").strip() or (
+            deep_model_name if cloud_endpoint else ""
+        )
+
         return cls(
             root=ROOT,
             base_url=os.getenv("GOSZAKUPKI_BASE_URL", "https://goszakupki.by").rstrip("/"),
@@ -279,20 +316,26 @@ class Config:
             ollama_model=os.getenv("OLLAMA_MODEL", "qwen2.5:7b").strip(),
             ollama_wait_seconds=_float(os.getenv("OLLAMA_WAIT_SECONDS"), 120.0),
             ollama_wait_interval=_float(os.getenv("OLLAMA_WAIT_INTERVAL_SECONDS"), 5.0),
-            ollama_autostart=_bool(os.getenv("OLLAMA_AUTOSTART"), True),
+            ollama_autostart=(
+                False if cloud_model else _bool(os.getenv("OLLAMA_AUTOSTART"), True)
+            ),
             ollama_stop_after_run=_bool(os.getenv("OLLAMA_STOP_AFTER_RUN"), True),
             ollama_executable=os.getenv("OLLAMA_EXECUTABLE", "ollama").strip() or "ollama",
-            ai_backend=os.getenv("AI_BACKEND", "ollama").strip().lower() or "ollama",
-            llamacpp_url=os.getenv(
-                "LLAMACPP_URL", "http://127.0.0.1:8080"
-            ).rstrip("/"),
+            ai_backend=(
+                "llamacpp"
+                if cloud_model
+                else os.getenv("AI_BACKEND", "ollama").strip().lower() or "ollama"
+            ),
+            llamacpp_url=llamacpp_url,
             llamacpp_model_path=os.getenv("LLAMACPP_MODEL_PATH", "").strip(),
             llamacpp_executable=(
                 os.getenv("LLAMACPP_EXECUTABLE", "llama-server").strip()
                 or "llama-server"
             ),
             llamacpp_gpu_layers=_int(os.getenv("LLAMACPP_GPU_LAYERS"), 99),
-            llamacpp_autostart=_bool(os.getenv("LLAMACPP_AUTOSTART"), True),
+            llamacpp_autostart=(
+                False if cloud_model else _bool(os.getenv("LLAMACPP_AUTOSTART"), True)
+            ),
             llamacpp_stop_after_run=_bool(
                 os.getenv("LLAMACPP_STOP_AFTER_RUN"), True
             ),
@@ -350,12 +393,13 @@ class Config:
             deep_dir=_path(os.getenv("DEEP_DIR"), data_dir / "deep"),
             deep_reports_dir=_path(os.getenv("DEEP_REPORTS_DIR"), report_dir / "deep"),
             deep_prices_path=_path(os.getenv("DEEP_PRICES_PATH"), data_dir / "prices.json"),
-            deep_ai_url=os.getenv("DEEP_AI_URL", "").strip().rstrip("/"),
-            deep_model_hint=os.getenv("DEEP_MODEL_HINT", "qwen").strip(),
-            deep_ai_key=os.getenv("DEEP_AI_KEY", "").strip(),
-            deep_model_name=os.getenv("DEEP_MODEL_NAME", "").strip(),
-            llamacpp_api_key=os.getenv("LLAMACPP_API_KEY", "").strip(),
-            llamacpp_model_name=os.getenv("LLAMACPP_MODEL_NAME", "").strip(),
+            model_mode=model_mode,
+            deep_ai_url=deep_ai_url,
+            deep_model_hint=os.getenv("DEEP_MODEL_HINT", default_hint).strip(),
+            deep_ai_key=deep_ai_key,
+            deep_model_name=deep_model_name,
+            llamacpp_api_key=llamacpp_api_key,
+            llamacpp_model_name=llamacpp_model_name,
             deep_min_score=_int(os.getenv("DEEP_MIN_SCORE"), 6),
             deep_max_documents=_int(os.getenv("DEEP_MAX_DOCUMENTS"), 12),
             deep_max_file_mb=_int(os.getenv("DEEP_MAX_FILE_MB"), 40),
@@ -428,7 +472,9 @@ class Config:
                 os.getenv("AI_LOCK_WAIT_SECONDS"), 3600.0
             ),
             ai_lock_poll_seconds=_float(os.getenv("AI_LOCK_POLL_SECONDS"), 5.0),
-            deep_autostart=_bool(os.getenv("DEEP_AUTOSTART"), True),
+            deep_autostart=(
+                False if cloud_model else _bool(os.getenv("DEEP_AUTOSTART"), True)
+            ),
             deep_stop_after_job=_bool(os.getenv("DEEP_STOP_AFTER_JOB"), True),
             deep_llama_executable=(
                 os.getenv("DEEP_LLAMA_EXECUTABLE", "llama").strip() or "llama"
@@ -508,6 +554,31 @@ class Config:
             raise ValueError("OLLAMA_WAIT_INTERVAL_SECONDS должен быть > 0")
         if not self.ollama_executable:
             raise ValueError("OLLAMA_EXECUTABLE не должен быть пустым")
+        if self.model_mode not in {"auto", "cloud", "local"}:
+            raise ValueError(
+                "MODEL_MODE должен быть auto, cloud или local; "
+                f"получено: {self.model_mode!r}"
+            )
+        if self.model_mode == "cloud" and self.ai_backend != "llamacpp":
+            raise ValueError(
+                "MODEL_MODE=cloud требует AI_BACKEND=llamacpp: "
+                "облачный endpoint вызывается по OpenAI-совместимому протоколу"
+            )
+        if self.model_mode == "cloud" and self.deep_autostart:
+            raise ValueError(
+                "MODEL_MODE=cloud: DEEP_AUTOSTART должен быть false, "
+                "иначе бот запустит локальную модель"
+            )
+        if self.model_mode == "cloud" and self.llamacpp_autostart:
+            raise ValueError(
+                "MODEL_MODE=cloud: LLAMACPP_AUTOSTART должен быть false, "
+                "иначе бот запустит локальную модель шлюза"
+            )
+        if self.model_mode == "cloud" and self.ollama_autostart:
+            raise ValueError(
+                "MODEL_MODE=cloud: OLLAMA_AUTOSTART должен быть false, "
+                "иначе бот запустит локальную Ollama"
+            )
         if self.ai_backend not in {"llamacpp", "ollama"}:
             raise ValueError(
                 "AI_BACKEND должен быть llamacpp или ollama; "
@@ -609,10 +680,33 @@ class Config:
         return self.criteria_path.read_text(encoding="utf-8").strip()
 
     @property
+    def effective_model_mode(self) -> str:
+        """``cloud`` or ``local``; resolves the legacy ``auto`` mode.
+
+        Old configs have no ``MODEL_MODE``. A remote endpoint or an API key
+        means cloud; otherwise the old local llama.cpp setup is assumed.
+        """
+        if self.model_mode in {"cloud", "local"}:
+            return self.model_mode
+        url = self.deep_ai_url or self.llamacpp_url
+        host = (urlsplit(url).hostname or "").lower()
+        if self.deep_ai_key or host not in {"", "localhost", "127.0.0.1", "::1"}:
+            return "cloud"
+        return "local"
+
+    @property
+    def is_cloud_model(self) -> bool:
+        return self.effective_model_mode == "cloud"
+
+    @property
     def ai_model_name(self) -> str:
         """Human-readable model name for reports and DB rows."""
         if self.ai_backend == "llamacpp":
-            return Path(self.llamacpp_model_path).name or "llama.cpp"
+            return (
+                self.llamacpp_model_name
+                or Path(self.llamacpp_model_path).name
+                or ("облако" if self.is_cloud_model else "llama.cpp")
+            )
         return self.ollama_model
 
     @property

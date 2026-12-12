@@ -366,6 +366,13 @@ def test_client_uses_api_key_and_model_name(config):
     assert client._payload("system", "user")["model"] == "qwen-max"
 
 
+def test_client_requires_configured_url(config):
+    client = LlamaCppClient(replace(config, llamacpp_url=""))
+
+    with pytest.raises(LlamaCppError, match="DEEP_AI_URL"):
+        client.list_models()
+
+
 def test_deep_llm_uses_cloud_key_and_model(config):
     from tender_bot.deep.llm import DeepLLM
 

@@ -462,12 +462,20 @@ def _start_geo_agent(config: Config):
 
     llm = create_client(config)
     lifecycle = create_lifecycle(config)
-    lifecycle.ensure_running(llm)
-    wait_for_llm(
-        llm,
-        timeout=config.ai_wait_seconds,
-        interval=config.ai_wait_interval,
-    )
+    try:
+        lifecycle.ensure_running(llm)
+        # A cloud endpoint is either reachable now or misconfigured; do not
+        # wait the full local-model startup timeout before falling back.
+        timeout = 5.0 if config.is_cloud_model else config.ai_wait_seconds
+        wait_for_llm(
+            llm,
+            timeout=timeout,
+            interval=config.ai_wait_interval,
+        )
+    except Exception:
+        lifecycle.stop()
+        llm.close()
+        raise
     return llm, lifecycle, GeoAgent(llm).resolve
 
 
@@ -1115,12 +1123,20 @@ def _run_gate_sync(config: Config, args: argparse.Namespace) -> int:
         scope_judge = None
         scope_mode = "off"
         if args.gate_agent:
-            llm, lifecycle, resolver = _start_geo_agent(config)
-            if config.scope_mode != "off":
-                from tender_bot.scope import ScopeJudge
+            try:
+                llm, lifecycle, resolver = _start_geo_agent(config)
+            except LocalAIError as exc:
+                # Cloud endpoint may be unset or temporarily down. The rules
+                # still work, and the nightly pass must not stop before review.
+                print(f"Гео-агент недоступен: {exc}")
+                print("Продолжаю шлюз только по правилам.")
+                log.warning("Гео-агент недоступен, шлюз только по правилам: %s", exc)
+            else:
+                if config.scope_mode != "off":
+                    from tender_bot.scope import ScopeJudge
 
-                scope_judge = ScopeJudge(llm, cache=db)
-                scope_mode = config.scope_mode
+                    scope_judge = ScopeJudge(llm, cache=db)
+                    scope_mode = config.scope_mode
         elif config.scope_mode != "off":
             print(
                 "SCOPE_MODE задан, но --gate-agent не указан: "
@@ -1216,12 +1232,20 @@ def _run_gate_dry_run(config: Config, args: argparse.Namespace) -> int:
         scope_judge = None
         scope_mode = "off"
         if args.gate_agent:
-            llm, lifecycle, resolver = _start_geo_agent(config)
-            if config.scope_mode != "off":
-                from tender_bot.scope import ScopeJudge
+            try:
+                llm, lifecycle, resolver = _start_geo_agent(config)
+            except LocalAIError as exc:
+                # Cloud endpoint may be unset or temporarily down. The rules
+                # still work, and the nightly pass must not stop before review.
+                print(f"Гео-агент недоступен: {exc}")
+                print("Продолжаю шлюз только по правилам.")
+                log.warning("Гео-агент недоступен, шлюз только по правилам: %s", exc)
+            else:
+                if config.scope_mode != "off":
+                    from tender_bot.scope import ScopeJudge
 
-                scope_judge = ScopeJudge(llm, cache=db)
-                scope_mode = config.scope_mode
+                    scope_judge = ScopeJudge(llm, cache=db)
+                    scope_mode = config.scope_mode
         elif config.scope_mode != "off":
             print(
                 "SCOPE_MODE задан, но --gate-agent не указан: "
@@ -1349,12 +1373,15 @@ def _run_check(config: Config) -> int:
         from tender_bot.licensing import license_status
 
         print(f"Лицензия: {license_status(config).message}")
+        print(f"Модель: {'облако' if config.is_cloud_model else 'локальная'}")
         ok = service.check()
         try:
             import psutil
 
             total_gb = psutil.virtual_memory().total / 1024**3
-            if total_gb < 24:
+            if config.is_cloud_model:
+                print(f"RAM: {total_gb:.0f} ГБ (для облачной модели хватает)")
+            elif total_gb < 24:
                 print(
                     f"RAM: {total_gb:.0f} ГБ — для глубокого разбора Qwen "
                     "нужен GPU с 8+ ГБ VRAM или 32 ГБ RAM (модель ~17 ГБ)"
@@ -1531,7 +1558,9 @@ def _run_deep(config: Config, args: argparse.Namespace) -> int:
         config,
         url=args.deep_url,
         allow_autostart=(
-            not args.deep_no_autostart and args.deep_url is None
+            not args.deep_no_autostart
+            and args.deep_url is None
+            and config.effective_model_mode == "local"
         ),
     )
     qwen_started = False

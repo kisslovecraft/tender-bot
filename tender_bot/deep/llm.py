@@ -14,10 +14,10 @@ log = logging.getLogger(__name__)
 class DeepLLM:
     """OpenAI-compatible client used by the deep-analysis agents.
 
-    It talks to the same llama.cpp server as the main bot, but can point to a
-    different URL (``DEEP_AI_URL``) and uses longer timeouts / output limits.
-    The model is checked by a substring hint (``DEEP_MODEL_HINT``, default
-    ``qwen``) so a deep run does not silently use the fast Gemma model.
+    In cloud mode (the default) it talks to ``DEEP_AI_URL``. In local mode
+    (the separately sold add-on) it can fall back to the main llama.cpp server.
+    An optional substring hint (``DEEP_MODEL_HINT``, default ``qwen`` only in
+    local mode) stops a deep run from silently using a different model.
     """
 
     def __init__(
@@ -29,11 +29,17 @@ class DeepLLM:
         allow_any_model: bool = False,
     ):
         self.config = config
-        self.url = (
-            url
-            or getattr(config, "deep_ai_url", "")
-            or config.llamacpp_url
-        ).rstrip("/")
+        endpoint = (url or getattr(config, "deep_ai_url", "")).strip()
+        if not endpoint:
+            if config.effective_model_mode == "cloud":
+                raise LocalAIError(
+                    "MODEL_MODE=cloud, но DEEP_AI_URL не задан. Укажите "
+                    "OpenAI-совместимый endpoint (DEEP_AI_URL, DEEP_AI_KEY, "
+                    "DEEP_MODEL_NAME) или включите локальный модуль: "
+                    "local_model\\install.bat."
+                )
+            endpoint = config.llamacpp_url
+        self.url = endpoint.rstrip("/")
         self.model_hint = (
             getattr(config, "deep_model_hint", "qwen")
             if model_hint is None

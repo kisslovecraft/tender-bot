@@ -206,8 +206,9 @@ def build_report(config, *, db_path: Path | None = None) -> DoctorReport:
     ram = total_ram_gb()
     gpu, vram = gpu_info()
     venv_python = root / ".venv" / "Scripts" / "python.exe"
+    cloud = bool(getattr(config, "is_cloud_model", False))
     executable = str(getattr(config, "deep_llama_executable", "") or "")
-    models = _model_paths(config)
+    models = [] if cloud else _model_paths(config)
 
     report.add(f"TenderBot {__version__} — диагностика")
     report.add(f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
@@ -225,21 +226,33 @@ def build_report(config, *, db_path: Path | None = None) -> DoctorReport:
         free_gb = 0.0
         report.add("Диск: не удалось определить")
 
-    report.add(f"llama-server: {executable or 'не задан'}")
-    if executable and not Path(executable).exists():
-        report.problem(f"llama-server не найден: {executable}")
-    existing = [path for path in models if path.exists()]
-    if existing:
-        total = sum(path.stat().st_size for path in existing)
-        report.add(f"Модели: {len(existing)} файл(ов), {total / 1024**3:.1f} ГБ")
-        for path in existing[:6]:
-            report.add(f"  {path} ({path.stat().st_size / 1024**3:.1f} ГБ)")
+    report.add(f"Модель: {'облако' if cloud else 'локальная'}")
+    if cloud:
+        deep_url = str(getattr(config, "deep_ai_url", "") or "").strip()
+        gate_url = str(getattr(config, "llamacpp_url", "") or "").strip()
+        report.add(f"Глубокий разбор: {deep_url or 'DEEP_AI_URL не задан'}")
+        report.add(f"Шлюз: {gate_url or 'LLAMACPP_URL не задан'}")
+        if not deep_url:
+            report.problem(
+                "DEEP_AI_URL не задан — глубокий разбор не запустится, "
+                "пока не указан облачный endpoint"
+            )
     else:
-        report.add("Модели: не найдены")
-        report.problem("GGUF-модели не найдены — глубокий разбор не запустится")
-    for path in models:
-        if not path.exists():
-            report.problem(f"путь к модели не существует: {path}")
+        report.add(f"llama-server: {executable or 'не задан'}")
+        if executable and not Path(executable).exists():
+            report.problem(f"llama-server не найден: {executable}")
+        existing = [path for path in models if path.exists()]
+        if existing:
+            total = sum(path.stat().st_size for path in existing)
+            report.add(f"Модели: {len(existing)} файл(ов), {total / 1024**3:.1f} ГБ")
+            for path in existing[:6]:
+                report.add(f"  {path} ({path.stat().st_size / 1024**3:.1f} ГБ)")
+        else:
+            report.add("Модели: не найдены")
+            report.problem("GGUF-модели не найдены — глубокий разбор не запустится")
+        for path in models:
+            if not path.exists():
+                report.problem(f"путь к модели не существует: {path}")
 
     config_path = root / "config.env"
     client_path = root / "config" / "client.json"
@@ -281,12 +294,12 @@ def build_report(config, *, db_path: Path | None = None) -> DoctorReport:
 
     if ram and ram < MIN_RAM_GB:
         report.problem(f"меньше {MIN_RAM_GB:.0f} ГБ RAM — шлюзу может не хватить памяти")
-    if vram and vram < MIN_DEEP_VRAM_GB and ram and ram < MIN_DEEP_RAM_GB:
+    if not cloud and vram and vram < MIN_DEEP_VRAM_GB and ram and ram < MIN_DEEP_RAM_GB:
         report.problem(
             "для глубокого разбора нужно 8+ ГБ VRAM или 32 ГБ RAM — "
             "на этой машине разбор будет очень медленным"
         )
-    if free_gb and free_gb < MIN_FREE_DISK_GB:
+    if not cloud and free_gb and free_gb < MIN_FREE_DISK_GB:
         report.problem(
             f"свободно {free_gb:.0f} ГБ — моделям нужно около "
             f"{MIN_FREE_DISK_GB:.0f} ГБ"
@@ -294,6 +307,7 @@ def build_report(config, *, db_path: Path | None = None) -> DoctorReport:
 
     report.versions = {
         "tender_bot": __version__,
+        "model_mode": "cloud" if cloud else "local",
         "python": platform.python_version(),
         "platform": platform.platform(),
         "ram_gb": ram,

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Windows-first Python 3.12 bot: collects tenders from goszakupki.by/icetrade.by, filters them with deterministic rules, deep-reviews survivors with a local LLM, and sends one Telegram digest. Version 1.5.0, **791 tests**. No CI, no `opencode.json`, no formatter/typechecker.
+Windows-first Python 3.12 bot: collects tenders from goszakupki.by/icetrade.by, filters them with deterministic rules, deep-reviews survivors with an LLM, and sends one Telegram digest. Cloud is the default; the local model is a separately sold add-on. Version 1.6.0, **806 tests**. No CI, no `opencode.json`, no formatter/typechecker.
 
 ## Commands
 
@@ -11,6 +11,7 @@ Windows-first Python 3.12 bot: collects tenders from goszakupki.by/icetrade.by, 
 - Set `$env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'` before printing Russian. Logs are UTF-8; in PowerShell 5.1 read them with `Get-Content -Encoding utf8`.
 - Redirecting with `>` in PowerShell 5.1 writes **UTF-16**; use `| Out-File -Encoding utf8` for logs you plan to parse.
 - Release tools: `tools/make_license.py` (issue keys), `tools/make_update.py` (signed update + `version.json`), `tools/make_control.py` (suspension list), `build_installer.bat` (Inno Setup 6, `dist\TenderBotSetup-<version>.exe`). `docs/RELEASE.md` is the checklist.
+- Local model add-on: `local_model\install.bat` (llama.cpp + Gemma/Qwen + `MODEL_MODE=local`), `local_model\disable.bat` (back to cloud), `tools/enable_local_model.py --enable|--disable [--qwen4]`. It is not installed by default.
 
 ## Pipeline (v2 is the production path)
 
@@ -37,7 +38,7 @@ Windows-first Python 3.12 bot: collects tenders from goszakupki.by/icetrade.by, 
 - Old BIFF `.xls` (1С) is read with `xlrd`; `.xlsx` failing OOXML is retried as `.xls`. Rows from resource tables (`deep/tables.py::parse_resource_rows`) become `line_items` deterministically — never retype a 200-row ведомость. Tariff sheets have no unit column, so the parser requires a letter in the name and a unit; a line costing >3× the tender price is dropped (`deep/prices.py`), and a total cost >3× the price becomes `check` in `review.py` («расчёт похож на ошибку»), never `decline`.
 - Extraction never drops an attachment silently: when `DEEP_MAX_TOTAL_CHARS` is spent, `extract_all` still reads 2 000 chars of every remaining file and marks it `partial`. `ExtractedDocument` has `purpose` and `status` (`read`, `partial`, `ocr`, `binary`, `ocr_failed`, `empty`, `unsupported`, `too_large`, `not_cached`, `error`). `.fdb/.ibd/.baz/.arx` are 1C/Firebird binaries: printable strings + original URL, labelled as a 1C database. `tools/reindex_documents.py` re-extracts cached files without an LLM after changing limits.
 - PDF text is read with `pypdf`; OCR pages are rendered with `pypdfium2`. PyMuPDF was removed (AGPL). Scanned pages use Tesseract (`scripts/install_tesseract.ps1`, models in `data/tessdata`) or Windows OCR (`winsdk`).
-- Two models by design: gate uses Gemma on `LLAMACPP_URL` (8080); deep review uses Qwen on `DEEP_AI_URL` (8081), or a cloud OpenAI-compatible endpoint (`DEEP_AI_KEY`, `DEEP_MODEL_NAME`, `DEEP_AUTOSTART=false`; same for the main endpoint via `LLAMACPP_API_KEY`/`LLAMACPP_MODEL_NAME`). `--gate-sync --gate-agent` skips while `data/deep.lock` is held so two models never share VRAM.
+- `MODEL_MODE=cloud` (new installs) or `local` (add-on); a missing value is `auto` so old configs keep working. Cloud calls an OpenAI-compatible `DEEP_AI_URL` with `DEEP_AI_KEY`/`DEEP_MODEL_NAME`; the same endpoint serves the gate unless `LLAMACPP_URL`/`LLAMACPP_API_KEY`/`LLAMACPP_MODEL_NAME` override it. Cloud mode **forces** `DEEP_AUTOSTART`/`LLAMACPP_AUTOSTART`/`OLLAMA_AUTOSTART` to false even if an old config says true, and `DeepLLM` refuses to fall back to the gate URL. `local` expects Gemma on 8080 and Qwen on 8081; `local_model\install.bat` fills the paths. `--gate-sync --gate-agent` falls back to rules-only if its endpoint is down; `--gate-sync` skips while `data/deep.lock` is held so two models never share VRAM.
 
 ## Prices
 
