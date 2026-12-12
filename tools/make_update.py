@@ -24,7 +24,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tender_bot import __version__
-from tender_bot.updates import sign_manifest
+from tender_bot.updates import (
+    UpdateError,
+    sign_manifest,
+    verify_manifest_document,
+)
 
 SKIP_DIRS = {
     ".git",
@@ -93,7 +97,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=f"Сборка подписанного обновления TenderBot (текущая {__version__})"
     )
-    parser.add_argument("--version", required=True, help="версия обновления")
+    parser.add_argument("--version", default="", help="версия обновления")
+    parser.add_argument(
+        "--inspect",
+        metavar="FILE",
+        default="",
+        help="проверить подпись и содержимое готового version.json",
+    )
     parser.add_argument("--notes", default="", help="что изменилось")
     parser.add_argument(
         "--url",
@@ -110,6 +120,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--zip-name", default="", help="имя архива")
     args = parser.parse_args(argv)
+
+    if args.inspect:
+        path = Path(args.inspect)
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            manifest = verify_manifest_document(document)
+        except (OSError, ValueError, UpdateError) as exc:
+            print(f"Манифест не прошёл проверку: {exc}")
+            return 1
+        print("Подпись: OK")
+        print(f"Версия:  {manifest.version}")
+        print(f"Архив:   {manifest.url}")
+        print(f"SHA-256: {manifest.sha256}")
+        print(f"Заметки: {manifest.notes or '—'}")
+        return 0
+
+    if not args.version:
+        parser.error("--version обязателен (или укажите --inspect FILE)")
 
     root = Path(args.root).resolve()
     out_dir = (root / args.out_dir).resolve()
