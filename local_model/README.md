@@ -64,6 +64,7 @@ DEEP_LLAMA_ARGS=-m C:\путь\к\qwen.gguf -ngl all -c 16384
 
 `LLAMACPP_MODEL_PATH` и `LLAMACPP_EXECUTABLE` — путь к Gemma и llama-server.
 Готовый пример со всеми параметрами: `local_model\config.example.env`.
+Рабочий конфиг Qwen4 с этой машины сохранён в `local_model\config.qwen4.env`.
 
 ## Что важно
 
